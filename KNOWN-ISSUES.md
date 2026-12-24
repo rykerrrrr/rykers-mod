@@ -44,7 +44,7 @@ This is the first public version, so things will break and change. If you find s
 - Don't start anything inside the zip. Right-click the zip, Extract All, open the new folder and double-click **START HERE - Install Rykers Mod** there.
 - Install stops if Kerosene or ViceHook isn't in your mods folder. It says which one is missing.
 - After Play nothing may show for a minute or longer, or only black. Don't close anything: the game is loading. The app says for how long.
-- Windows may show a blue box, because the files aren't signed with a paid certificate. READ ME FIRST says what to press.
+- Windows may show a warning, because the files aren't signed with a paid certificate. READ ME FIRST says what to press.
 
 ## Not in this version
 - Playing together with friends: coming soon. The tab Friends is grey and can't be opened yet.

@@ -57,7 +57,7 @@ The download holds only Rykers Mod. The game and Kerosene aren't in it.
 2. Double-click **START HERE - Install Rykers Mod** in the new folder **Rykers Mod** and press **Install**. It copies your saves first and shows you everything it does.
 3. Press **Play**, load your story and walk. Sandbox starts by itself. Hold **Q** for the spawn menu.
 
-**Windows shows a blue box?** That is because the app is new. Click **More info**, then **Run anyway**. Only do this if you got it from our page. No such button?
+**Windows shows a warning?** That is because the app is new. Click **More info**, then **Run anyway**. Only do this if you got it from our page. No such button?
 Don't switch your protection off. Tell us.
 
 **A newer version?** The app looks for one each time you open it. Press **Update**.  

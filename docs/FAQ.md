@@ -61,7 +61,7 @@ Open the app. It looks for one each time, and then the big button says Update. I
 **It worked, then the game or Vodka was updated. Now it's gone.**
 Open the app and press Fix. If the mod says it doesn't know your version, it stays off until there is a new Rykers Mod.
 
-**Windows shows a blue box.**
+**Windows shows a warning.**
 The app is new and isn't signed with a paid certificate. Click More info, then Run anyway, but only if you got it from our page. No such button? Don't switch
 your protection off. Tell us.
 
