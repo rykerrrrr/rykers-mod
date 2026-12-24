@@ -87,7 +87,7 @@ Making one takes no programming. Start from the [addon template](https://github.
 
 - **Play with friends.** The tab is already there, greyed out for now.
 - **Bigger addons:** your own tools and game modes.
-- **Official addons by Ryker**, starting with a nuke pack.
+- **Official addons by us**, starting with a nuke pack.
 
 ## Known bugs
 
