@@ -138,10 +138,16 @@ The whole list: [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 This is the first public version, so things will break and change. Mark a bug in the game with the **Feedback** tab, then press **Report a bug** in the app. You see the whole
 report before anything is posted, and nothing is sent by itself.
 
+## 🔍 How do maps from other games work?
+
+**Rykers Mod doesn't come with any maps, models or sounds from other games.** You need to own and install those games yourself. The mod reads your own copy, on your own PC, and nothing from it gets uploaded or shared.
+
+It's a similar idea to RTX Remix: the map is drawn into the picture while you play. GTA's own files are never changed, and pressing **Remove** takes the mod out again.
+
 ## Licence
 
 Free software, GPL-3.0-or-later. See [LICENSE](LICENSE). `addon/kit/` keeps its own MIT licences. Want to build it yourself? See
 [BUILDING.md](docs/BUILDING.md).
 
-Rykers Mod is a fan project. It isn't made by, supported by or connected to Rockstar Games or Take-Two Interactive.
+Rykers Mod is a fan project. It isn't made by, supported by or connected to Rockstar Games, Take-Two Interactive, Valve or anyone else whose games it works with.
 AI tools were used to help make it.
