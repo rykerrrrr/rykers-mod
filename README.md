@@ -95,7 +95,8 @@ Making one takes no programming. Start from the [addon template](https://github.
 - **Some tools, the Physics Weapon and the Gravity Weapon may not work right on maps yet.** They may not pick things up, or say that something belongs to the world. They work normally in the game's own city.
 - **Some menu pictures may be missing or not load in this first version**, most likely those of props from your other games. You then see a simple symbol instead. The prop itself still works.
 - Windows on maps look empty and lamps have no visible beams yet.
-- Some maps can't be loaded yet. People on maps only stand there and look at you: they don't walk or talk yet, and story scenes don't play.
+- Some maps can't be loaded yet. People on maps only stand there and look at you: they don't walk or talk yet.
+- Story scenes on maps don't play yet, like a game's intro. You may still hear their sounds. TV screens on maps stay blank.
 - Rain can fall through roofs on maps.
 
 ## Early Access Alpha
