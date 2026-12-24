@@ -116,6 +116,7 @@ Making one takes no programming. Start from the [addon template](https://github.
 ## Known bugs
 
 - **The app says Kerosene is missing, but you installed it?** The way around it is right under [Install](#install).
+- **Maps don't work on Vodka-RDNA (AMD) or newer Vodka versions yet.** For now they only work on the normal Vodka 0.8.1, and pressing Fix can't change that. The rest of the mod may still work, but we haven't tested it on AMD. We're working on it. On AMD? Tell us how it goes on [Discord](https://discord.gg/za4wBtXfQS).
 - **Maps use an early, temporary collision system, and it is buggy.** Collision is what makes floors and walls solid. You may find holes, unseen walls and doorways you can't get through, and things or cars can sink into the ground or fall through it. A better one is planned. Stuck? Press **V** to fly, or use **Leave Map**.
 - **Some tools, the Physics Weapon and the Gravity Weapon may not work right on maps yet.** They may not pick things up, or say that something belongs to the world. They work normally in the game's own city.
 - **Some menu pictures may be missing or not load in this first version**, most likely those of props from your other games. You then see a simple symbol instead. The prop itself still works.

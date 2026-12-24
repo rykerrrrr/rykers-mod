@@ -21,8 +21,8 @@ This is the first public version, so things will break and change. If you find s
 - Some tools, the Physics Weapon and the Gravity Weapon may not work right on maps yet. They may not pick things up, or say that something belongs to the world. They work normally in the game's own city.
 - You need the game itself. Without it the tab Maps says what to install.
 - Maps need DLSS, FSR or XeSS on in the game's graphics settings.
-- Maps need Vodka 0.8.1. After an update of Vodka they can be gone until there is a new Rykers Mod. The rest of the mod may still work.
-- "Maps can't be shown right now": open the Rykers Mod app and press Fix.
+- Maps need the normal Vodka 0.8.1. They don't work on Vodka-RDNA (AMD) or newer Vodka versions yet, and pressing Fix can't change that. After an update of Vodka they can be gone until there is a new Rykers Mod. The rest of the mod may still work.
+- "Maps can't be shown right now": if you have Vodka 0.8.1, open the Rykers Mod app and press Fix.
 - Most maps take about 1 to 3 minutes to make the first time, longer on slower PCs, and 0.2 to 1 GB. It stops when your disk would go under 10 GB free, and the Maps tab says so.
 - Games marked "early" are less tested. Some maps can't be made; the tab says which one failed.
 - Endless-world maps from addons have no floor: press V to fly there.
