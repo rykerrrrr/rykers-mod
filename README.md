@@ -106,6 +106,7 @@ Making one takes no programming. Start from the [addon template](https://github.
 - **Maps use an early, temporary collision system, and it is buggy.** Collision is what makes floors and walls solid. You may find holes, unseen walls and doorways you can't get through, and things or cars can sink into the ground or fall through it. A better one is planned. Stuck? Press **V** to fly, or use **Leave Map**.
 - **Some tools, the Physics Weapon and the Gravity Weapon may not work right on maps yet.** They may not pick things up, or say that something belongs to the world. They work normally in the game's own city.
 - **Some menu pictures may be missing or not load in this first version**, most likely those of props from your other games. You then see a simple symbol instead. The prop itself still works.
+- Menu pictures can run out: after you've scrolled past about 3,000 of them, new ones show a symbol until you restart the game. Fixed in the next update.
 - Windows on maps look empty and lamps have no visible beams yet.
 - The map's own people stand there and turn to you, but they don't walk or talk yet, and you walk through them. Story scenes don't play, like a game's intro: you may still hear their sounds. TV screens on maps stay blank.
 - Some maps can't be loaded yet.

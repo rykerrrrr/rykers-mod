@@ -34,6 +34,7 @@ This is the first public version, so things will break and change. If you find s
 - It needs a keyboard and mouse. A controller can't open it yet.
 - French keyboard: put your walking keys on Z Q S D in Vodka (F10). Then the menu is on A and taking back on W.
 - Some menu pictures may be missing or not load in this first version, most likely those of props from your other games. You then see a simple symbol instead. The prop itself still works.
+- Menu pictures can run out: after you've scrolled past about 3,000 of them, new ones show a symbol until you restart the game. Fixed in the next update.
 - When the game's limit of script cars is reached (about 100), the menu says "the game refused".
 - TVs and radios: if the game closes the first time you try one, start it again. That way of playing it is then left alone.
 - Many of the tools were tested outside the game more than in it. Tell us which ones misbehave.
