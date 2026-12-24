@@ -103,6 +103,7 @@ Making one takes no programming. Start from the [addon template](https://github.
 
 ## Known bugs
 
+- **The app says ViceHook and Kerosene are missing, but you installed them?** Close the game. In the download, open the folder **If the app does not work** and drag your **vodka.exe** onto **1 INSTALL Rykers Mod**. With a newer Americas Launcher, vodka.exe is in `%LOCALAPPDATA%\vodka` (paste that into Explorer's address bar). Then press Play in your launcher. The app may still say they're missing. You can ignore that.
 - **Maps use an early, temporary collision system, and it is buggy.** Collision is what makes floors and walls solid. You may find holes, unseen walls and doorways you can't get through, and things or cars can sink into the ground or fall through it. A better one is planned. Stuck? Press **V** to fly, or use **Leave Map**.
 - **Some tools, the Physics Weapon and the Gravity Weapon may not work right on maps yet.** They may not pick things up, or say that something belongs to the world. They work normally in the game's own city.
 - **Some menu pictures may be missing or not load in this first version**, most likely those of props from your other games. You then see a simple symbol instead. The prop itself still works.

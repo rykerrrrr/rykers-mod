@@ -2,6 +2,9 @@
 
 This is the first public version, so things will break and change. If you find something that isn't here, please open an issue on the GitHub page.
 
+## The app doesn't find Kerosene
+- **The app says ViceHook and Kerosene are missing, but you installed them?** Close the game. In the download, open the folder **If the app does not work** and drag your **vodka.exe** onto **1 INSTALL Rykers Mod**. With a newer Americas Launcher, vodka.exe is in `%LOCALAPPDATA%\vodka` (paste that into Explorer's address bar). Then press Play in your launcher. The app may still say they're missing. You can ignore that.
+
 ## Only one game version
 - Rykers Mod runs on GTA VI build 1.0.2.1. We tested it with Vodka 0.8.1. On another build it switches itself off and says why.
 - With a much newer Vodka sandbox may refuse to start. That is the safe failure: your saves are untouched.
