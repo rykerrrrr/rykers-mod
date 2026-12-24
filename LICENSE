@@ -1,0 +1,11 @@
+Rykers Mod - Copyright (C) 2026 the Rykers Mod authors.
+Licensed under the GNU General Public License v3.0 or later (SPDX: GPL-3.0-or-later).
+The full licence text: https://www.gnu.org/licenses/gpl-3.0.txt
+
+Notes:
+- addon/kit keeps its own MIT licences: addon/kit/KEROSENE-LICENSE and addon/kit/vicehook/LICENSE
+  (with addon/kit/vicehook/NOTICE.md). Those files are not ours and stay under their own terms.
+- The docs (docs/) are the authors' own writing.
+- Game files, and anything made from them, are not part of this repo and are not covered by this licence.
+- The full GPL text should be added as COPYING before any public release (it was not available offline
+  when this copy was made).

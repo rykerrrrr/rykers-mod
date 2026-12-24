@@ -1,0 +1,111 @@
+# Rykers Mod
+
+### Early Access Alpha
+
+**A sandbox mode for GTA VI on PC.** Spawn anything, build with it, blow it up, and go back to your story when you're done.
+
+[![Rykers Mod trailer: click to watch it with sound on YouTube](docs/media/trailer.gif)](https://youtu.be/wfDnfqd93zM)
+
+*Click the picture for the full trailer with sound.*
+
+**[Download](https://github.com/rykerrrrr/rykers-mod/releases/latest)** · **[Workshop](https://stream.striatagames.com/workshop/)** · **[Make an addon](https://github.com/rykerrrrr/rykers-addon-template)** · **[Report a bug](https://github.com/rykerrrrr/rykers-mod/issues/new/choose)**
+
+## What you can do
+
+- **Spawn menu on Q:** props, vehicles, weapons, people, animals and weather.
+- **Physics Weapon:** pick up almost anything, swing it around and freeze it in the air.
+- **Tool Weapon:** weld, wheels, thrusters, balloons, ropes, lights and more.
+- **Gravity Weapon:** grab it, launch it.
+- **Dupes:** save what you built and put it down again later.
+- **Creature Puppet:** walk around as an animal.
+- **Posing and Photo Mode.**
+- **Play on maps from games you own**, right inside GTA VI. [See below](#play-on-maps-from-your-other-games).
+- **No Spoilers** is on from the start: people and things you haven't met in your story yet stay hidden.
+
+**Your story saves are safe.** In sandbox the game saves into a separate copy, never into your story.
+
+## Play on maps from your other games
+
+![Half-Life 2's train station plaza inside GTA VI](docs/media/hl2-plaza.gif)
+
+*Half-Life 2's train station plaza, standing in GTA VI's world.*
+
+The map mounter finds the Source games you already have and puts their maps in the **Maps** tab, Workshop maps included. Pick one and
+you're there, without restarting the game. Walk around, drive and build on it, in GTA's own sun and weather.
+
+The maps are read from your own games on your own PC. None of them are in the download, so you need to own the game.
+
+## What you need
+
+- GTA VI already running on your PC, game build **1.0.2.1**, with **Vodka** 0.6.3 or newer. Tested with 0.8.1.
+- **Kerosene** 0.11.0 or newer, which brings **ViceHook** with it. You can get it from inside **Americas Launcher**.
+- Windows 10 or 11.
+- A graphics card that runs the game well. We test on NVIDIA. AMD support in Vodka is still experimental, and we haven't tested the mod on AMD: please tell us how it goes.
+
+The download holds only Rykers Mod. The game and Kerosene aren't in it.
+
+## Install
+
+![The Rykers Mod app, ready to install](docs/media/app.png)
+
+1. Close the game. Download the newest ZIP and choose **Extract All**.
+2. Open the **Rykers Mod** app and press **Install**. It copies your saves first and shows you everything it does.
+3. Press **Play**, load your story and walk. Sandbox starts by itself. Hold **Q** for the spawn menu.
+
+**Stopped working after an update?** Open the app and press **Fix**.
+**Want it gone?** Press **Remove**. Only our files go. Your saves and other mods stay.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| `Q` | Spawn menu. Hold it, or tap it to keep it open |
+| `X` | Physics Weapon. Left mouse holds, right mouse freezes, the wheel moves things closer or further |
+| `R` | From the Tool Weapon back to the Physics Weapon |
+| `Z` | Undo the last thing you made |
+| `*` twice | Into sandbox, and back to your story. Sandbox also starts by itself, a few seconds after your story has loaded |
+
+All keys are in the menu under **Options > Help**.
+
+## 🎮 Want to play your story the normal way?
+
+> [!IMPORTANT]
+> **You still can, with the mod installed.** Pick one:
+>
+> - **Just this once:** press `*` while it counts down, and you stay in your story.
+> - **Always:** turn off **Options > Start In Sandbox**. Sandbox then never starts by itself.
+> - **No mods at all:** switch off **Native mods** on the **Mods** page of Vodka's launcher, then start the game.
+
+## Addons and the Workshop
+
+Addons add your own groups of things to the menu. The first version loads **spawn lists**: props, vehicles, people and animals.
+Find them in the **Workshop** tab in the game or on the [Workshop page](https://stream.striatagames.com/workshop/).
+
+Making one takes no programming. Start from the [addon template](https://github.com/rykerrrrr/rykers-addon-template).
+
+## Coming soon
+
+- **Play with friends.** The tab is already there, greyed out for now.
+- **Bigger addons:** your own tools and game modes.
+- **Official addons by Ryker**, starting with a nuke pack.
+
+## Known bugs
+
+- **Maps use an early, temporary collision system, and it is buggy.** Collision is what makes floors and walls solid. You may find holes, unseen walls and doorways you can't get through, and things or cars can sink into the ground or fall through it. A better one is planned. Stuck? Press **V** to fly, or use **Leave Map**.
+- **Some tools, the Physics Weapon and the Gravity Weapon may not work right on maps yet.** They may not pick things up, or say that something belongs to the world. They work normally in the game's own city.
+- **Some menu pictures may be missing or not load in this first version**, most likely those of props from your other games. You then see a simple symbol instead. The prop itself still works.
+- Windows on maps look empty and lamps have no visible beams yet.
+- Some maps can't be loaded yet. People on maps only stand there and look at you: they don't walk or talk yet, and story scenes don't play.
+- Rain can fall through roofs on maps.
+
+## Early Access Alpha
+
+This is the first public version, so things will break and change. Mark a bug in the game with the **Feedback** tab, then press **Report a bug** in the app. You see the whole
+report before anything is posted, and nothing is sent by itself.
+
+## Licence
+
+Free software, GPL-3.0-or-later. See [LICENSE](LICENSE). `addon/kit/` keeps its own MIT licences.
+
+Rykers Mod is a fan project. It isn't made by, supported by or connected to Rockstar Games or Take-Two Interactive.
+AI tools were used to help make it.
