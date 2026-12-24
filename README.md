@@ -64,6 +64,11 @@ Don't switch your protection off. Tell us.
 **Stopped working after an update of the game or Vodka?** Open the app and press **Fix**.  
 **Want it gone?** Press **Remove**. Only our files go. Your saves and other mods stay.
 
+## 🗺️ Maps don't load on Vodka-RDNA (AMD)?
+
+> [!IMPORTANT]
+> **Maps don't work on the Vodka-RDNA version of Vodka yet, but a fix is working in my tests and I'm trying to get it out soon!**
+
 ## 🛠️ App says Kerosene is missing, but you installed it?
 
 > [!IMPORTANT]
