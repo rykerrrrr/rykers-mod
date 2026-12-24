@@ -8,7 +8,7 @@
 
 *Click the picture for the full trailer with sound.*
 
-**[Download](https://github.com/rykerrrrr/rykers-mod/releases/latest)** · **[Workshop](https://stream.striatagames.com/workshop/)** · **[YouTube](https://www.youtube.com/@RykerHyena)** · **[Make an addon](https://github.com/rykerrrrr/rykers-addon-template)** · **[Report a bug](https://github.com/rykerrrrr/rykers-mod/issues/new/choose)**
+**[Download](https://github.com/rykerrrrr/rykers-mod/releases/latest)** · **[Workshop](https://stream.striatagames.com/workshop/)** · **[YouTube](https://www.youtube.com/@RykerHyena)** · **[Discord](https://discord.gg/za4wBtXfQS)** · **[Make an addon](https://github.com/rykerrrrr/rykers-addon-template)** · **[Report a bug](https://github.com/rykerrrrr/rykers-mod/issues/new/choose)**
 
 ## What you can do
 
