@@ -1,0 +1,6 @@
+# What this mod was tried with in the real game. Raise serial each time this list changes: the app never takes a lower one.
+# 0.8.1: sandbox 0.9 loaded and spawned people on the stock runner. Put a version here only after it was really played.
+serial=1
+runner=0.8.1
+vicehook=DA1BB82BD28F41F60917CDF51F425BAD1BBF75F88911474B2432B2610F53CB57 0.3.3
+kerosene=65EF4E2D21A098CB4F0428E9150AA8D1CF9281B55786291BABAF91E718362E28 0.11.0

@@ -1,0 +1,20 @@
+# what the builds make
+build/
+obj/
+out/
+target/
+/mounter/python/
+__pycache__/
+*.pyc
+# never in here: programs, logs, keys, other games' files
+*.asi
+*.dll
+*.exe
+*.log
+*.key
+*.pem
+*.xml
+*.zip
+*.bsp
+*.vpk
+*.glb

@@ -1,0 +1,6 @@
+# name | script | must or may | arguments   (explained at STEPS in mount\goldgames.py)
+world|goldone.py|must|{tools} {dir} {game} {map} {bsp} {out}
+life|goldlife.py|may|--step {dir} {game} {map} {bsp} {folder}
+props|goldprops.py|may|--step {folder}
+start|goldstart.py|may|--step {dir} {game} {map} {bsp} {folder}
+music|goldtune.py|may|--step {folder} {game}

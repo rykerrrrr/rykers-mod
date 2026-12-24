@@ -1,0 +1,96 @@
+name: Bug report
+description: Something in Rykers Mod went wrong. The Rykers Mod app can fill this in for you with "Report a bug".
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping! A few things first:
+        - **GitHub issues are public.** Everyone can read this, also later. No names, no email, no keys or codes.
+        - **The easy way:** in the Rykers Mod app, press **Report a bug**. It fills this page in, cleaned, and you look it over here.
+        - **Security problems** (such as a way to get at somebody's files or saves): please don't open a public issue.
+          Use Security > Report a vulnerability on this repository.
+        - Please no story spoilers: many people are still playing it.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of bug?
+      options:
+        - Crash or freeze
+        - Spawning
+        - Tools
+        - Creature Puppet
+        - Looks or graphics
+        - Saves
+        - Menu
+        - Addons or Workshop
+        - Install or uninstall
+        - The mod switched itself off
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what were you doing?
+      description: What you saw, what you expected instead, and the steps as far as you remember. Does it happen again?
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: What the app wrote
+      description: |
+        The app fills this in. Without the app: the lines from `mods\Rykers\bug-marks.txt` if you marked the moment in the game
+        (Q > Feedback), and your Windows version and memory. Look it over: everyone can read it.
+      render: text
+
+  - type: input
+    id: mod-version
+    attributes:
+      label: Rykers Mod version
+      description: In `mods\Rykers\version.txt`.
+      placeholder: e.g. 0.10.0
+    validations:
+      required: true
+
+  - type: input
+    id: vodka-version
+    attributes:
+      label: Vodka version
+      placeholder: e.g. 0.8.1, or "I don't know"
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver
+      description: Windows Settings > System > Display > Advanced display shows the card. We could only test on NVIDIA so far, so on AMD or Intel this helps a lot.
+      placeholder: e.g. AMD Radeon RX 7800 XT, driver 32.0.21025.1024
+    validations:
+      required: true
+
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: |
+        A picture, or the cleaned log the app can save on your Desktop, if you want to. **Whatever you attach is public**, so look
+        through it first. Please don't attach the logs from your mods folder as they are: they can hold names and folders.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you post
+      options:
+        - label: I read KNOWN-ISSUES.md, and this bug isn't in it.
+          required: true
+        - label: I looked through all of this, and nothing in it is private.
+          required: true

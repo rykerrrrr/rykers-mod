@@ -1,0 +1,41 @@
+KNOWN BUGS, Early Access Alpha {VERSION}
+======================================
+
+MAPS FROM YOUR OTHER GAMES
+- Maps use an early, temporary collision system, and it is buggy.
+  Collision is what makes floors and walls solid. You may find holes,
+  unseen walls and doorways you can't get through, and things or cars can
+  sink into the ground or fall through it. A better one is planned.
+  Stuck? Press V to fly, or use Leave Map.
+- Some tools, the Physics Weapon and the Gravity Weapon may not work right
+  on maps yet. They may not pick things up, or say that something belongs
+  to the world. They work normally in the game's own city.
+- Windows look empty. Lamps have no visible beams.
+- The map's own people stand on the maps, but that is new. They stand or
+  sit, and turn to you when you come near. They don't walk or talk yet,
+  story scenes don't play, you walk through them, and soldiers hold no
+  weapons. Some only come when you get further into the map. Creatures
+  are left out. Trouble? Turn off Map's Own People in the tab Maps.
+- Rain can fall through roofs.
+- Most maps take about 1 to 3 minutes to make, longer on slower PCs.
+- Some maps can't be made yet. The tab Maps says which one failed.
+- Endless-world maps from addons have no floor: press V to fly there.
+- The first map after you start the game can take up to 45 seconds to
+  appear.
+- Maps need Vodka 0.8.1, and DLSS, FSR or XeSS turned on.
+
+STARTING THE GAME
+- After Play nothing may show for a minute or longer, or only black. Don't
+  close anything: the game is loading.
+- TVs and radios: if the game closes the first time you try one, start it
+  again. That way of playing it is then left alone.
+
+OTHER THINGS
+- The menu needs a keyboard and a mouse. A controller can't open it yet.
+- Some menu pictures may be missing or not load in this first version,
+  most likely those of props from your other games. You then see a simple
+  symbol instead. The prop itself still works.
+- The tabs Friends and Effects are grey: coming soon.
+
+More, and what to do: KNOWN-ISSUES.md. Something that isn't here? Open the
+Rykers Mod app and press Report a bug.

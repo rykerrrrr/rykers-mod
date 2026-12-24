@@ -1,0 +1,27 @@
+[package]
+name = "rykers-map-draw"
+version = "0.3.2"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Draws mounted maps into the game's own picture, for the ordinary Vodka"
+publish = false
+
+[lib]
+name = "RykersMapDraw"
+crate-type = ["cdylib"]
+
+[dependencies]
+zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
+    "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_SystemInformation",
+] }
+
+[build-dependencies]
+cc = "1.2"
+
+[profile.release]
+opt-level = 3
+debug = "line-tables-only"
+panic = "unwind"
+codegen-units = 4

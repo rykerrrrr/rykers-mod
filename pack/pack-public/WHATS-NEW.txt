@@ -1,0 +1,10 @@
+{VERSION}
+- The first public version: Early Access Alpha. Things will break and change.
+- The sandbox: spawn menu, Physics Weapon, Tool Weapon, Gravity Weapon, dupes, Creature Puppet, posing, Photo Mode.
+- Play on maps from games you own. They are made on your PC; none are in the download.
+- An app that installs, updates, fixes and removes the mod.
+- Spawn lists from the Workshop.
+- Needs Kerosene in your mods folder; it is not in the zip.
+{SOON}
+- Coming soon: playing together with friends, and the tab Effects.
+{/SOON}

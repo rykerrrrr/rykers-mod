@@ -1,0 +1,42 @@
+name: Idea or feedback
+description: Something you wish for, something that was fun, or something that was hard to find.
+title: "[Idea] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you! **GitHub issues are public**: everyone can read this. No names, no email, no codes.
+        Please no story spoilers: many people are still playing it.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it?
+      options:
+        - I wish...
+        - This was fun
+        - Too hard to find
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: Your idea, or how it was for you
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: What the app wrote
+      description: The app fills this in with the ideas you kept in the game. You can leave it empty.
+      render: text
+
+  - type: input
+    id: mod-version
+    attributes:
+      label: Rykers Mod version
+      description: In `mods\Rykers\version.txt`, if you know it.

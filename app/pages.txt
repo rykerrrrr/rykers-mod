@@ -1,0 +1,3 @@
+# Web pages the app can open in the player's own browser. Look at them once more for the release, https only, then build again. Empty: the button isn't there.
+download=https://github.com/rykerrrrr/rykers-mod/releases/latest
+bugs=https://github.com/rykerrrrr/rykers-mod/issues/new

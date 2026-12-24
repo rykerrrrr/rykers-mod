@@ -1,0 +1,250 @@
+RYKERS MOD {VERSION}, Early Access Alpha, for GTA VI on PC
+==========================================================
+
+1. Right-click the zip, Extract All.
+2. Open the new folder, then the folder Rykers Mod in it.
+{SIGNED}
+3. Double-click START HERE - Install Rykers Mod.
+4. Press Install. When it says "It worked", press Play.
+Keep this folder. START HERE is the Rykers Mod app: the same file also
+updates, fixes and removes the mod.
+{/SIGNED}
+{UNSIGNED}
+3. This is a test version. Open the folder START HERE to install.
+4. Close the game. Double-click "1 INSTALL Rykers Mod" and wait for the
+   big green words IT WORKED.
+5. Double-click "2 PLAY GTA 6 with Rykers Mod".
+{/UNSIGNED}
+
+{SELF}
+In the game: load your story and walk. Sandbox starts by itself.
+Hold Q for the menu.
+{/SELF}
+{HAND}
+In the game: load your story and save. Then press * twice (Shift + 8, or
+* on the number pad). Hold Q for the menu.
+{/HAND}
+
+Windows may show a blue box the first time, because this mod is new.
+1. Click More info.
+2. Click Run anyway. Only do this if you got it from our page.
+No Run anyway button? Then Windows blocks new apps on this PC. Don't
+switch your protection off. Tell us.
+
+A newer version? Open START HERE: it looks for one each time. Press
+Update. Or get the new download, unzip it, and open START HERE in it.
+
+This is an unofficial fan mod. It is not made by, supported by or connected
+to Rockstar Games or Take-Two Interactive.
+AI tools were used to help write the code and the texts.
+
+Source, help and bug reports: https://github.com/{OWNER}/rykers-mod
+
+
+WHAT YOU NEED
+-------------
+- GTA VI already running on your PC, build 1.0.2.1, with Vodka. We tested
+  with Vodka 0.8.1. On any other build of the game the mod stays off.
+- KEROSENE, the mod loader, version {KEROSENE_MIN} or newer.
+  It brings ViceHook with it. Tested with {KEROSENE_TESTED}.
+  You can get Kerosene from inside Americas Launcher.
+- Windows 10 or 11, a keyboard and a mouse. A controller works for walking
+  and driving, but it can't open the menu yet.
+- For maps: the games the maps are from, and DLSS, FSR or XeSS turned on
+  in GTA's graphics settings.
+- We test on NVIDIA. We haven't tested the mod on AMD: tell us how it goes.
+None of these are in this zip. The app tells you what is missing.
+
+
+WHERE THE MOD GOES
+------------------
+The app puts it into your mods folder, %LOCALAPPDATA%\larp\mods, or into
+the mods folder beside your own vodka.exe. It copies your saves first and
+shows everything it does. All files go in, or none.
+
+{SIGNED}
+If the app does not work: the folder with that name has the same as plain
+scripts. Close the game, then start "1 INSTALL Rykers Mod" in it.
+{/SIGNED}
+{UNSIGNED}
+The scripts in "START HERE to install" do the same without the app.
+{/UNSIGNED}
+You start vodka.exe yourself? Drag vodka.exe onto "1 INSTALL Rykers Mod".
+For addons from the Workshop, drag it onto "2 PLAY" too before you play.
+
+By hand: close the game and open the folder files and copy everything inside
+"PUT THESE IN YOUR MODS FOLDER" into your mods folder.
+
+
+BACK UP YOUR SAVES
+------------------
+Install and Play copy your saves first, and so does the mod before sandbox
+starts. "COPY MY SAVES NOW", beside "1 INSTALL Rykers Mod", makes one
+more. Close the game first.
+All copies are in Documents\GTA6 save backups. They are yours.
+Never use one that says "not finished": it was cut off halfway.
+How the save lock works: files\SAVES.md.
+
+
+PLAY
+----
+- After Play nothing may show for a minute or longer, or only black. Don't
+  close anything: the game is loading. The app says for how long.
+- Play uses the wide screen, resolution, window, HDR and frame rate you
+  set for Vodka in your launcher. Black bars left and right? Turn on
+  Ultrawide there, then press Play again.
+{SELF}
+- Into sandbox: load your story and walk. It counts down from 3 and
+  starts by itself. Or press * twice.
+- Back to your story: press * twice, then pause menu, Load Game. Load your
+  newest save, at the top of the list. Press * when it asks.
+  * is Shift and 8 together, or the * on the number pad.
+{/SELF}
+{HAND}
+- Into sandbox: press * twice. Save first. Not during a mission.
+  * is Shift and 8 together, or the * on the number pad.
+- Back to your story: press * twice, then pause menu, Load Game. Load your
+  newest save, at the top of the list.
+{/HAND}
+- Nothing you do in sandbox is saved in your story.
+{SELF}
+- Want to play your story the normal way? You still can, with the mod in:
+  Just this once: press * while it counts down, and you stay in your story.
+  Always: turn off Options > Start In Sandbox in the menu.
+  No mods at all: switch off Native mods on the Mods page of Vodka's
+  launcher, then start the game.
+{/SELF}
+- Spawn menu: hold Q. Options > Help: All Keys shows every key.
+- French keyboard: press F10 and put your walking keys on Z Q S D in Vodka.
+  Then the menu is on A, and the mod shows the right letters.
+
+
+MAPS
+----
+Play on maps from games you own, right inside GTA VI: Half-Life 2 and its
+episodes, Lost Coast, Garry's Mod, Black Mesa, their Workshop maps.
+Early: Half-Life, Opposing Force, Blue Shift, Sven Co-op.
+1. Install the game on Steam.
+2. In sandbox: Q, tab Maps, pick a map. The first time it is made on
+   your PC. Most maps take about 1 to 3 minutes, longer on slower PCs,
+   and 0.2 to 1 GB on your disk. You can play on meanwhile. The tab shows
+   how far it is.
+3. Turn on DLSS, FSR or XeSS in the game's graphics settings.
+The maps are made on your PC from your own games. None are in this zip.
+Maps need Vodka 0.8.1. "Maps can't be shown right now"? Open the Rykers
+Mod app and press Fix.
+Known bugs:
+- Maps use an early, temporary collision system, and it is buggy. You may
+  find holes, unseen walls and doorways you can't get through, and things
+  or cars can sink into the ground or fall through it. A better one is
+  planned. Stuck? Press V to fly, or use Leave Map.
+- Some tools, the Physics Weapon and the Gravity Weapon may not work right
+  on maps yet. They may not pick things up, or say that something belongs
+  to the world. They work normally in the game's own city.
+- The map's own people stand there and turn to you, but they don't walk
+  or talk yet, and you walk through them.
+- Some pictures in the menu may be missing. You then see a simple symbol.
+All of them: files\KNOWN-BUGS.txt.
+
+
+{COOP}
+PLAYING TOGETHER
+----------------
+Up to 4 friends, on your own home network or through a relay you run
+yourself. There is no server of ours.
+1. Everybody installs the same Rykers Mod and goes into sandbox.
+2. The host: Q, tab Friends, Host A Game. A join code is on the clipboard.
+   Send it only to people you trust.
+3. The friend: copy the code, then Q, tab Friends, Join With A Code.
+In two different houses you both need a private network program, such as
+Tailscale, or your own relay. Without one, joining can't work.
+
+
+{/COOP}
+{SOON}
+PLAYING TOGETHER
+----------------
+Coming soon. The tab Friends is grey for now and can't be opened. So is
+the tab Effects.
+
+
+{/SOON}
+WORKSHOP
+--------
+The tab Workshop lists addons other players made: lists of things to
+spawn. Subscribe to one, then click Load now. Nothing is loaded unless
+you say so.
+Downloads need a small helper outside the game. PLAY and the Rykers Mod
+app start it with the game, and it ends with the game. The tab says so
+when it isn't running or can't reach the website. Addons you have still
+load without it.
+The helper asks stream.striatagames.com for the list and gets addons from
+GitHub. Like every website they see your internet address; nothing else
+about you is sent.
+Don't want it? Delete files\workshop-sync.ps1.
+
+
+TAKING IT OUT AGAIN
+-------------------
+Close the game, open the app and press Remove. Only our files go. Your
+saves, your other mods, Kerosene and ViceHook stay.
+The script "GO BACK TO THE VERSION BEFORE" puts back what was in the
+mods folder before INSTALL. Afterwards it can also put your saves back as
+they were before Rykers Mod, but only if you type SAVES.
+
+By hand: delete Sandbox.asi, SandboxSaves.dll, SandboxInput.dll,
+RykersOutfits.asi, the folder Rykers, and RykersMapDraw.dll if it is there.
+Maps you made are in %LOCALAPPDATA%\larp\meshes: Q, tab Maps deletes them.
+
+
+IF IT DOESN'T WORK
+------------------
+- Stopped working after an update? Open the app and press Fix.
+- Read KNOWN-BUGS.txt and KNOWN-ISSUES.md in the folder files.
+- Saves gone? The app: Help, "If a save is ever gone". Or
+  files\SAVES.md.
+- The mod says what it does in ViceHook.log, SandboxSaves.log and
+  SandboxInput.log in the mods folder.
+- Press Report a bug in the app. It opens the GitHub page (Issues) with
+  what it needs already filled in, and shows you everything first. Issues
+  are public: don't attach anything you don't want others to see.
+
+
+WHAT EACH FILE DOES
+-------------------
+{SIGNED}
+START HERE - Install Rykers Mod   the app: install, update, fix, remove,
+                       play
+If the app does not work\   the same as scripts to double-click
+{/SIGNED}
+{UNSIGNED}
+START HERE to install\ scripts to double-click: install, play, go back
+{/UNSIGNED}
+files\                 everything else. You don't need to open it.
+{UNSIGNED}
+  Rykers Mod.exe       the app. It can't install from a test version
+{/UNSIGNED}
+  COPYING              the licence: GPL-3.0-or-later
+  CREDITS.md           who made what
+  WHATS NEW.txt        what is new in this version
+  KNOWN-BUGS.txt, KNOWN-ISSUES.md   what doesn't work right yet
+  SAVES.md             how your saves are kept safe
+  background.mp4, still.jpg   the picture behind the app
+  *.ps1                the scripts, plain PowerShell you can read
+In files\PUT THESE IN YOUR MODS FOLDER:
+  Sandbox.asi          the sandbox: the menu on Q, the tools, the maps
+  SandboxSaves.dll     the save lock: in sandbox the game saves in a copy
+  SandboxInput.dll     mouse and keys while the menu or a tool is in use
+  RykersOutfits.asi    clothes for the tab Outfit
+{DRAWER}
+  RykersMapDraw.dll    draws the maps
+{/DRAWER}
+  Rykers\mounter\      makes maps out of games you own, plain Python.
+                       python\ in it is a small Python only for that
+  Rykers\props.txt     our names for the things on the tab Props
+  Rykers\glow.png      our own picture of a soft light
+  Rykers\icons\        the pictures in the menu
+  Rykers\version.txt, Rykers\COPYING.txt   the version and the licence
+Nothing is packed or hidden. Two things go on the internet. The app asks
+GitHub if there is a newer version. files\workshop-sync.ps1 does the same
+while you play, and gets the Workshop (see WORKSHOP).

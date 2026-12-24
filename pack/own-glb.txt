@@ -1,0 +1,1 @@
+# own-glb.txt: glb files of our own making that a pack may hold: <SHA-256> <name>. None yet. Everything else that is a glb is refused.
