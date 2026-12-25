@@ -7,7 +7,7 @@
 > [!NOTE]
 > **Windows Defender warning on the app?** Our app is new and not signed yet, and Defender's automatic check started flagging it on December 24. The files here are exactly the ones we published, and all of our code is open on this page for anyone to check. We're reporting it to Microsoft.
 >
-> Keep your antivirus on. If you'd rather not use the app, the "mods folder" download works without it and scans clean.
+> Keep your antivirus on. If you'd rather not use the app, the "mods folder" download works without it and scans clean. To install it: close the game, unzip it, and copy everything into your mods folder, the one with ViceHook.dll in it.
 
 [![Rykers Mod trailer: click to watch it with sound on YouTube](docs/media/trailer.gif)](https://youtu.be/wfDnfqd93zM)
 
