@@ -79,7 +79,7 @@ def tex_refs(mat):
 
     def walk(o, key=""):
         if isinstance(o, dict):
-            if "index" in o and key.endswith("Texture"):
+            if "index" in o and key.lower().endswith("texture"):   # RYKERS_detail calls its own "texture"
                 out.append(o)
             for k, v in o.items():
                 walk(v, k)

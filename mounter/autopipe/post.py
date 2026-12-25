@@ -263,8 +263,13 @@ def st_chunks(g, name, lg):
     fin = final_glb(g, name); d = os.path.dirname(fin)
     sys.path.insert(2, os.path.join(AG, "hl2sky")); import glbtools
     v = glbtools.vodka_numbers(fin)   # as Vodka counts: every placed copy
-    if not os.environ.get("EP_CHUNKS") and v["vertices"] <= 4_000_000 and v["triangles"] <= 4_000_000 and v["gpu_mb_vodka"] < 700 and v["textures"] <= 1024 and os.path.getsize(fin) < 512 << 20:
-        return 0, 0, 0, "not needed (%d vertices, %d triangles)" % (v["vertices"], v["triangles"])
+    import drawlimits
+    n = drawlimits.of(fin); less = ""
+    if n["textures"] > drawlimits.MANY:   # very many pictures: fewer, as far as nobody sees it
+        r = jobrun.run([PY, "-I", "-B", os.path.join(HERE, "drawlimits.py"), "--slim", fin], lg("slim"), max(MB, 4096), cwd=HERE); n = drawlimits.of(fin)
+        less = "; pictures: " + (open(lg("slim"), encoding="utf-8", errors="replace").read().strip().split("\n")[0][:200] if r[0] == 0 else "as they were (rc %s)" % r[0])
+    if not os.environ.get("EP_CHUNKS") and not drawlimits.refused(n) and v["gpu_mb_vodka"] < 700:
+        return 0, 0, 0, "not needed (%d vertices, %d triangles)%s" % (v["vertices"], v["triangles"], less)
     fl = os.path.join(d, name + ".rfloor")
     r = jobrun.run([PY, "-I", "-B", os.path.join(HERE, "chunks.py"), fin, d, name] + (["--floor", fl] if os.path.isfile(fl) else []), lg("chunks"), 6144, cwd=HERE)
     if r[0] == 0:

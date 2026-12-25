@@ -1,6 +1,6 @@
 # Building Rykers Mod yourself
 
-This is the source of version 0.10.0. You don't need any of this to play: get the download from the releases page.
+This is the source of version 0.10.1. You don't need any of this to play: get the download from the releases page.
 
 ## What you need
 
@@ -40,7 +40,7 @@ Put the result in `mounter\python`.
 ## Checking a download
 
 `verify-release.ps1` at the top of this source checks the ZIP from the releases page: put `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` beside it and run
-`powershell -ExecutionPolicy Bypass -File verify-release.ps1 Rykers-Mod-0.10.0-alpha.zip`.
+`powershell -ExecutionPolicy Bypass -File verify-release.ps1 Rykers-Mod-0.10.1-alpha.zip`.
 
 ## The pack
 

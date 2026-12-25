@@ -8,13 +8,13 @@ param([string]$Mods, [string]$Larp, [string]$Docs, [string[]]$Game, [long]$NeedF
 try {
     if (Test-GameRuns) { throw 'The game is running. Save, close it, then try again.' }
     if ($Mods -like '*.exe') { $Mods = Join-Path (Split-Path -Parent $Mods) 'mods' }
-    if (-not $Mods) { $Mods = Join-Path $Larp 'mods' }
     $kept = Join-Path $Docs 'GTA6 mod backups'
+    if (-not $Mods) { $Mods = Get-UsualMods; if (-not $Mods -or -not (Get-Before $kept $Mods)) { $Mods = Join-Path $Larp 'mods' } }  # the last INSTALL may be from before a newer launcher
     Repair-Saves; Repair-Mods $kept $Mods
     if ($PutRight) {  # that was the way back already. A second step would go one version too far
         if (Test-Path -LiteralPath (Join-Path $Mods 'Sandbox.asi')) { Write-Host "`nDone: the version from before the last INSTALL is in again. If you want the one before that, start this once more." -ForegroundColor Green }
         else { Write-Host "`nDone: Rykers Mod is out again, as it was before the last INSTALL." -ForegroundColor Green }
-    } elseif (-not @(Get-Before $kept $Mods | Where-Object { $_.state -eq 'in' -and $_.what -ne $PutBack })) {
+    } elseif (-not @(Get-Before $kept $Mods | Where-Object { $_.state -eq 'in' -and $_.what -notin $NotAnInstall })) {
         Write-Host "`nThere is no INSTALL of Rykers Mod to take back in $Mods" -ForegroundColor Yellow
     } else {
         $null = Copy-Saves 'before going back'

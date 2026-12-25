@@ -1,10 +1,16 @@
 {VERSION}
-- The first public version: Early Access Alpha. Things will break and change.
-- The sandbox: spawn menu, Physics Weapon, Tool Weapon, Gravity Weapon, dupes, Creature Puppet, posing, Photo Mode.
-- Play on maps from games you own. They are made on your PC; none are in the download.
-- An app that installs, updates, fixes and removes the mod.
-- Spawn lists from the Workshop.
-- Needs Kerosene in your mods folder; it is not in the zip.
+- New: maps on Vodka-RDNA. We tried them on an NVIDIA card only. Do you have an AMD card? Please tell us how it goes.
+- New: another Vodka than 0.8.1 is checked step by step instead of refused. If something doesn't fit, only the maps stay off.
+- One crash while starting, and your maps are normally still there next time. If not, press Try Maps Again on a map's page, or Fix in the app.
+- Menu pictures no longer run out after about 3,000 of them.
+- With a newer Kerosene, SWAT, medics, soldiers, shop workers and many passers-by were missing in the menu. They are back.
+- Maps with very many pictures open now. If a map is too big for your graphics card, it says so.
+- The app finds the right mods folder with every launcher we know, and with Vodka-RDNA. What you built comes along.
+- Once the mod is in, the app's file is called Rykers Mod. Open it to play.
+- What you made is never written over: two dupes of one name both stay, one gets a number.
+- Files you put into a Workshop addon stay yours when it is updated or you unsubscribe.
+- Install, Update and Fix no longer stop with an error while the map maker starts or ends.
+- Tested with Kerosene 0.14.5, the one you get now.
 {SOON}
 - Coming soon: playing together with friends, and the tab Effects.
 {/SOON}

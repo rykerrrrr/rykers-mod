@@ -7,7 +7,8 @@
 #   pictures            only <site>/workshop/pics/<id>.png, refused unless PNG and its SHA-256 is the one in the signed list
 #   ratings, comments   <site>/workshop/data/social.json (from GitHub Discussions, made on the website's side): shown only, cut to plain short text
 #   a newer version     <update address>/rykers-update.json, the same signed list the app Rykers Mod.exe updates from. Here it is only told: nothing is fetched or installed
-# It writes only into mods\Rykers\workshop\ and %LOCALAPPDATA%\RykersMod\ (addons\, workshop-temp\ and three small notes), and takes out only addons it put in itself.
+# It writes only into mods\Rykers\workshop\ and %LOCALAPPDATA%\RykersMod\ (addons\, workshop-temp\, workshop-files\, "Your files from Workshop
+# addons"\ and three small notes), and takes out only addons it put in itself. What the player added to one of those or changed in it is never deleted: Close-Kept.
 # The notes in RykersMod\ outlive a new mods folder: workshop-installed.txt (which addons came from here), workshop-serial.txt (the highest number of the list
 # this PC has seen: an older list is never taken again) and update.txt (the newest version of the mod, for the menu).
 # Nothing is ever turned on here: an addon loads only after the player's Load now in the tab, one with scripts only after a second yes there.
@@ -87,11 +88,16 @@ function Read-Installed {
     if ($r.held) { return $null }
     if (-not $r.there -or -not $r.ok) { $r = Read-Lines (Join-Path $Ws 'installed.txt') $InstalledHead; if ($r.held) { return $null } }  # from before the note lay beside the addons, or damaged
     # both damaged: nothing is known, and Install-One takes over what is still file for file as on the list
-    foreach ($x in $r.lines) { if ($x.Count -ge 4 -and $x[0] -cmatch $IdRx -and $x[1] -match $VerRx -and $x[2] -cmatch '\A[0-9a-f]{64}\z' -and $x[3] -in 'yes', 'no') { $h[$x[0]] = @{ version = $x[1]; sha = $x[2]; code = $x[3] -eq 'yes' } } }
+    foreach ($x in $r.lines) { if ($x.Count -ge 4 -and $x[0] -cmatch $IdRx -and $x[1] -match $VerRx -and $x[2] -cmatch '\A[0-9a-f]{64}\z' -and $x[3] -in 'yes', 'no') {
+        $h[$x[0]] = @{ version = $x[1]; sha = $x[2]; code = $x[3] -eq 'yes' }
+        if ($x.Count -ge 6 -and $x[4] -ceq 'going' -and $x[5] -cmatch '\A[0-9a-f]{64}\z') { $h[$x[0]].going = $x[5]; if ($x.Count -ge 9 -and $x[6] -match $VerRx) { $h[$x[0]].was = @{ version = $x[6]; sha = $x[7]; code = $x[8] -eq 'yes' } } }
+    } }
     $h
 }
 $InstalledFile = Join-Path $Own 'workshop-installed.txt'  # beside the addons and not with the mods: a new mods folder must not make a Workshop addon look like one put in by hand
-function Save-Installed($h) { $t = ("$InstalledHead`n" + (-join ($h.Keys | Sort-Object | ForEach-Object { "$_ $($h[$_].version) $($h[$_].sha) $(if ($h[$_].code) { 'yes' } else { 'no' })`n" }))); Write-File $InstalledFile $Ascii.GetBytes($t); Write-Text 'installed.txt' $t }
+function Get-Line($e) { "$($e.version) $($e.sha) $(if ($e.code) { 'yes' } else { 'no' })" }
+# "going": its folder is just changing places. Then come the fingerprint of the new addon.txt and what was there before, so that a run cut off there is seen: Complete-CutOff. The game and 0.10.0 read only the first four words
+function Save-Installed($h) { $t = ("$InstalledHead`n" + (-join ($h.Keys | Sort-Object | ForEach-Object { "$_ $(Get-Line $h[$_])$(if ($h[$_].going) { " going $($h[$_].going)$(if ($h[$_].was) { " $(Get-Line $h[$_].was)" })" })`n" }))); Write-File $InstalledFile $Ascii.GetBytes($t); Write-Text 'installed.txt' $t }
 $Status = [ordered]@{}; $ListSays = 'none'
 function Set-Status([string]$id, [string]$state, [int]$pct, [string]$text) { $Status[$id] = "$id $state $pct $(Get-Plain $text 120)"; Save-Status }
 function Save-Status { $script:SaidAt = Get-Date; Write-Text 'status.txt' ("RYKERS WORKSHOP STATUS 1`nlist $ListSays`n" + (-join ($Status.Values | ForEach-Object { "$_`n" }))) }  # also each round: its time says the helper runs
@@ -278,6 +284,7 @@ function Update-List {  # the signed list from the website into catalogue.json. 
             if (-not $e.soon -and $social.ContainsKey($e.id)) { $r = $social[$e.id]; if ($r.ContainsKey('up')) { $g.rating = [ordered]@{ up = $r.up; down = $r.down } }; $g.comments = @($r.comments | ForEach-Object { [ordered]@{ who = $_.who; date = $_.date; text = $_.text } }) }
             [void]$out.Add($g)
         }
+        $null = [IO.Directory]::CreateDirectory((Join-Path $Ws 'pics'))
         foreach ($f in Get-ChildItem -LiteralPath (Join-Path $Ws 'pics') -File -Force) { if ($f.BaseName -cnotmatch $IdRx -or -not $pics.ContainsKey($f.BaseName) -or $f.Extension -cne '.png') { $f.Delete() } }
         if ($fresh) { Write-File $keep $b }
         Write-Text 'catalogue.json' (ConvertTo-J ([ordered]@{ format = 1; updated = $j.generated.Substring(0, 10); ended = [bool]$Ended; revoked = @($gone); addons = @($out) }))
@@ -385,16 +392,58 @@ function Remove-Tree([string]$d) {  # by hand: a link inside is taken away itsel
     }
     [IO.Directory]::Delete($d)
 }
-function Remove-Folder([string]$d) {  # into workshop-temp first (one move), then away
+# ---- What the player put into an addon ----
+# Players try things out in an addon's folder: a list of their own, a changed line. An update or unsubscribing must never take that away. So the folder is never deleted where it
+# is: it moves, whole and in one step, to "Your files from Workshop addons", which nothing of ours touches again. Only then goes what is, byte for byte, what the Workshop had put in;
+# workshop-files\<id>.txt says what that was. Without that note (an addon that came with 0.10.0) nobody can tell, so all of it stays. Cut off at any moment, too much is kept, never too little
+$Kept = Join-Path $Own 'Your files from Workshop addons'; $Notes = Join-Path $Own 'workshop-files'; $KeptHead = 'RYKERS WORKSHOP KEPT 1'
+# Beside <id>.txt: <id>.new.txt the same for a version that is just coming in, <id>.kept.txt the name of a folder that moved there and the player wasn't told of yet, <id>.told.txt the player knows it can't be taken out
+function Save-Note([string]$name, $lines) { try { $null = [IO.Directory]::CreateDirectory($Notes); Write-File (Join-Path $Notes "$name.txt") $Utf8.GetBytes((@($lines) -join "`n") + "`n") } catch { } }  # no note: all of it is kept
+function Remove-Note([string]$name) { $f = Join-Path $Notes "$name.txt"; if (Test-Path -LiteralPath $f) { [IO.File]::Delete($f) } }  # there is no folder for them before this version has put something in, and Delete throws then
+function Read-Ours([string]$id) {  # name -> SHA-256, or $null: not known
+    try { $l = [IO.File]::ReadAllLines((Join-Path $Notes "$id.txt")) } catch { return $null }
+    $h = @{}; foreach ($x in $l) { if ($x -cmatch '\A(.+) ([0-9a-f]{64})\z') { $h[$Matches[1]] = $Matches[2] } }
+    if ($h.Count) { $h } else { $null }
+}
+function Move-Kept([string]$d, [string]$name, [string]$id) {  # where it is now; nothing when there was no folder
     if (-not (Test-Path -LiteralPath $d)) { return }
     if (Test-Link $d) { [IO.Directory]::Delete($d); return }  # the link itself, never what it points at
-    $away = Join-Path $Temp "gone-$([guid]::NewGuid().ToString('n'))"
-    [IO.Directory]::Move($d, $away)
-    Remove-Tree $away
+    $null = [IO.Directory]::CreateDirectory($Kept); if (Test-Link $Kept) { throw "$Kept is a link: the Workshop helper doesn't go through links" }
+    $to = Join-Path $Kept $name; for ($k = 2; Test-Path -LiteralPath $to; $k++) { $to = Join-Path $Kept "$name ($k)" }
+    Save-Note "$id.kept" ([IO.Path]::GetFileName($to))
+    try { [IO.Directory]::Move($d, $to) } catch { try { Remove-Note "$id.kept" } catch { }; throw 'another program has its folder open, or Windows doesn''t allow it. Nothing in it was changed' }
+    $to
+}
+function Clear-Ours([string]$d, $ours, [string]$rel = '') {  # takes out what is ours, and folders that are empty then. How many files stay
+    $n = 0
+    foreach ($x in [IO.Directory]::GetFileSystemEntries($d)) {
+        try {
+            $a = [IO.File]::GetAttributes($x); $name = $rel + [IO.Path]::GetFileName($x).ToLowerInvariant()
+            if ($a -band [IO.FileAttributes]::ReparsePoint) { $n++; continue }
+            if ($a -band [IO.FileAttributes]::Directory) { $n += Clear-Ours $x $ours "$name\"; continue }
+            if (($ours -and $ours.ContainsKey($name) -and (Get-Sha ([IO.File]::ReadAllBytes($x))) -ceq $ours[$name]) -or $name -match '(\A|\\)thumbs\.db\z') { [IO.File]::SetAttributes($x, 'Normal'); [IO.File]::Delete($x) } else { $n++ }
+        } catch { $n++ }  # in use, not allowed, or a name Windows itself doesn't open (one that ends in a dot): it stays, and the player is told
+    }
+    if (-not $n) { try { [IO.Directory]::Delete($d) } catch { } }
+    $n
+}
+function Send-Kept([string]$id, [string]$how) {  # the tab tells the player, from kept.txt. mine: their own files, all: perhaps, here: it couldn't be taken out
+    $r = Read-Lines (Join-Path $Ws 'kept.txt') $KeptHead
+    Write-Text 'kept.txt' ("$KeptHead`n" + (-join (@($r.lines | ForEach-Object { $_ -join ' ' }) + "$id $how" | ForEach-Object { "$_`n" })))
+}
+function Close-Kept([string]$to, [string]$id, $ours) {
+    if (-not $to) { return }
+    try {
+        $left = try { Clear-Ours $to $ours } catch { 1 }  # not even its names can be read: then it counts as the player's
+        if ($left) { Send-Kept $id $(if ($ours) { 'mine' } else { 'all' }) } elseif (-not [IO.Directory]::GetFileSystemEntries($Kept).Count) { try { [IO.Directory]::Delete($Kept) } catch { } }
+        Remove-Note "$id.kept"
+    } catch { }  # it is kept all the same, and the next start tells
 }
 
 # ---- One round ----
+$Told = @{}  # id: the player was told in this run that it can't be taken out
 $Tried = @{}  # id + fingerprint: failed in this run, tried again only when the player asks again (or after 10 minutes)
+$Cut = $false  # an addon that the last run left halfway couldn't be looked at yet
 $Installed = $null  # what the helper put in. Read before the first round; until it can be read nothing is changed
 function Install-One($e, [string]$why) {
     $id = $e.id; $key = "$id $($e.sha256)"
@@ -418,44 +467,76 @@ function Install-One($e, [string]$why) {
         } finally { $p.zip.Dispose() }
         if ((Test-Path -LiteralPath $dest) -and -not $Installed.Contains($id)) {  # put in by hand. If it is, file for file, this very version, it may count as ours from now on; else it is the player's own
             if (-not (Test-SameTree $work $dest)) { throw 'an addon folder of that name was put in by hand: it is left alone' }
-            $Installed[$id] = @{ version = $e.version; sha = $e.sha256; code = $p.code }; Save-Installed $Installed
+            $Installed[$id] = @{ version = $e.version; sha = $e.sha256; code = $p.code }; Save-Installed $Installed; Save-Note $id @(Get-TreeOf $work)
             Set-Status $id 'installed' 100 $(if ($p.code) { 'has scripts' } else { '' }); return
         }
         # written down before the folder is there: a run cut off in between must never leave a Workshop addon the game takes for one put in by hand (those load by themselves)
-        $was = $Installed[$id]; $old = $null
+        $was = $Installed[$id]; $old = $null; $ours = Read-Ours $id; $tree = @(Get-TreeOf $work)
         try {
-            $Installed[$id] = @{ version = $e.version; sha = $e.sha256; code = $p.code }; Save-Installed $Installed
-            if (Test-Path -LiteralPath $dest) { $old = Join-Path $Temp "old-$([guid]::NewGuid().ToString('n'))"; [IO.Directory]::Move($dest, $old) }
-            try { [IO.Directory]::Move($work, $dest); $work = $null } catch { if ($old) { [IO.Directory]::Move($old, $dest); $old = $null }; throw }
+            Save-Note "$id.new" $tree
+            $Installed[$id] = @{ version = $e.version; sha = $e.sha256; code = $p.code; going = Get-Sha ([IO.File]::ReadAllBytes((Join-Path $work 'addon.txt'))); was = $was }; Save-Installed $Installed
+            $old = Move-Kept $dest "$id $(if ($was) { $was.version })".Trim() $id
+            try { [IO.Directory]::Move($work, $dest); $work = $null } catch { if ($old) { [IO.Directory]::Move($old, $dest); $old = $null; Remove-Note "$id.kept" }; throw }
         } catch { if ($was) { $Installed[$id] = $was } else { $Installed.Remove($id) }; Save-Installed $Installed; throw }
-        if ($old) { try { Remove-Tree $old } catch { } }
+        Close-Kept $old $id $ours; Complete-Install $id
         Set-Status $id 'installed' 100 $(if ($p.code) { 'has scripts' } else { '' })
     } catch {
         $Tried[$key] = (Get-Date).AddMinutes(10)
         Set-Status $id 'failed' 0 $_.Exception.Message
     } finally { if ($work -and (Test-Path -LiteralPath $work)) { try { Remove-Tree $work } catch { } } }
 }
+function Complete-Install([string]$id) {  # the new one is in its place: from now on its own note counts
+    $new = Join-Path $Notes "$id.new.txt"
+    if (Test-Path -LiteralPath $new) { try { Write-File (Join-Path $Notes "$id.txt") ([IO.File]::ReadAllBytes($new)); [IO.File]::Delete($new) } catch { } }
+    try { Remove-Note "$id.told" } catch { }
+    $Installed[$id].Remove('going'); $Installed[$id].Remove('was'); Save-Installed $Installed
+}
+function Complete-CutOff {  # the last run ended in the middle: a power cut, the PC switched off. What moved is told, and an addon counts as the version that is really there: Invoke-Round goes on from that
+    if (Test-Path -LiteralPath $Notes) {
+        foreach ($f in [IO.Directory]::GetFiles($Notes, '*.kept.txt')) {
+            $id = [IO.Path]::GetFileName($f) -replace '\.kept\.txt\z'
+            try { $to = Join-Path $Kept ([IO.File]::ReadAllText($f).Trim()); if (Test-Path -LiteralPath $to) { Close-Kept $to $id (Read-Ours $id) } else { [IO.File]::Delete($f) } } catch { }
+        }
+    }
+    foreach ($id in @($Installed.Keys)) {
+        $h = $Installed[$id]; if (-not $h.going) { continue }
+        $f = Join-Path $Addons "$id\addon.txt"; $is = ''
+        if (Test-Path -LiteralPath $f) { try { $is = Get-Sha ([IO.File]::ReadAllBytes($f)) } catch { continue } }  # held just now: the next round
+        if ($is -ceq $h.going) { Complete-Install $id; continue }
+        if ($h.was) { $Installed[$id] = $h.was } else { $Installed.Remove($id) }
+        try { Remove-Note "$id.new" } catch { }
+        Save-Installed $Installed
+    }
+}
 function Invoke-Round {
-    if ($null -eq $Installed) { $script:Installed = Read-Installed; if ($null -eq $Installed) { return Save-Status } }
+    $null = [IO.Directory]::CreateDirectory($Addons)  # the player may have thrown the folder away while the game runs
+    if ($null -eq $Installed) { $script:Installed = Read-Installed; if ($null -eq $Installed) { return Save-Status }; $script:Cut = $true }
+    if ($Cut) { Complete-CutOff; $script:Cut = [bool]@($Installed.Values | Where-Object { $_.going }) }
     if (($Installed.Count -or (Test-Path -LiteralPath $InstalledFile)) -and -not ((Read-Lines $InstalledFile $InstalledHead).ok -and (Test-Path -LiteralPath $InstalledFile) -and (Test-Path -LiteralPath $InstalledFile) -and (Test-Path -LiteralPath (Join-Path $Ws 'installed.txt')))) { Save-Installed $Installed }
     $wanted = Read-Wanted
     if ($null -eq $wanted) { return Save-Status }  # wanted.txt is there and can't be read: that isn't "unsubscribed from everything"
     foreach ($id in @($wanted.Keys)) {
-        $e = $List[$id]; $have = $Installed[$id]
+        $e = $List[$id]; $have = $Installed[$id]; if ($have.going) { continue }
         $off = Get-Revoked $id $(if ($have) { $have.sha } else { '' })
         if ($off -and ($have -and $have.version -eq $wanted[$id] -or -not $e)) { $s = "$id gone 0 $(Get-Plain $off 120)"; if ($Status[$id] -ne $s) { $Status[$id] = $s; Save-Status }; continue }  # the game turns it off and says why
         if (-not $e) { $s = "$id gone 0 $(if ($List.Count) { 'not on the Workshop list (any more)' } else { 'the Workshop list isn''t here yet' })"; if ($Status[$id] -ne $s) { $Status[$id] = $s; Save-Status }; continue }
-        if ($have -and $have.version -eq $wanted[$id] -and (Test-Path -LiteralPath (Join-Path $Addons $id))) {
+        if ($have -and ($have.version -eq $wanted[$id] -or $e.version -ne $wanted[$id]) -and (Test-Path -LiteralPath (Join-Path $Addons $id))) {  # or it was asked for a version the list doesn't have (any more): nothing changes
             $s = if ($e.version -ne $have.version) { "$id update 0 new version $($e.version): the tab asks first" } else { "$id installed 100 $(if ($have.code) { 'has scripts' })".TrimEnd() }
             if ($Status[$id] -ne $s) { $Status[$id] = $s; Save-Status }
             continue
         }
-        if ($have -and $have.version -ne $wanted[$id] -and $e.version -ne $wanted[$id]) { continue }  # asked for a version the list doesn't have: nothing changes
         Install-One $e $(if ($have) { "version $($e.version)" } else { '' })
     }
     foreach ($id in @($Installed.Keys)) {
         if ($wanted.Contains($id)) { continue }
-        try { Remove-Folder (Join-Path $Addons $id); $Installed.Remove($id); Save-Installed $Installed; Set-Status $id 'removed' 0 '' } catch { Set-Status $id 'failed' 0 "couldn't be taken out: $($_.Exception.Message)" }
+        try {
+            Close-Kept (Move-Kept (Join-Path $Addons $id) "$id $($Installed[$id].version)" $id) $id (Read-Ours $id)
+            foreach ($x in $id, "$id.new", "$id.told") { Remove-Note $x }
+            $Installed.Remove($id); Save-Installed $Installed; Set-Status $id 'removed' 0 ''
+        } catch {
+            Set-Status $id 'failed' 0 "couldn't be taken out: $($_.Exception.Message)"
+            if (-not $Told[$id] -and (Test-Path -LiteralPath (Join-Path $Addons $id)) -and -not (Test-Path -LiteralPath (Join-Path $Notes "$id.told.txt"))) { $Told[$id] = 1; Save-Note "$id.told" 'yes'; try { Send-Kept $id 'here' } catch { } }  # once, and not at every start again
+        }
     }
     foreach ($id in @($Status.Keys)) { if (-not $wanted.Contains($id) -and -not $Installed.Contains($id) -and $Status[$id] -notmatch '\A\S+ removed ') { $Status.Remove($id) } }
     Save-Status
@@ -477,7 +558,9 @@ $mutex = New-Object Threading.Mutex $false, "RykersModWorkshop $(Get-Sha ($Utf8.
 try { $mine = $mutex.WaitOne(3000) } catch [Threading.AbandonedMutexException] { $mine = $true }  # a helper that is just ending has a moment
 if (-not $mine) { throw 'The Workshop helper is running already.' }
 try {
-    foreach ($x in [IO.Directory]::GetDirectories($Temp)) { try { if (Test-Link $x) { [IO.Directory]::Delete($x) } else { Remove-Tree $x } } catch { } }  # left from a run that was cut off
+    foreach ($x in [IO.Directory]::GetDirectories($Temp)) {  # left from a run that was cut off. new-: only downloaded. The others are 0.10.0's, which put an addon's old folder in here before it deleted it
+        try { if (Test-Link $x) { [IO.Directory]::Delete($x) } elseif ([IO.Path]::GetFileName($x) -like 'new-*') { Remove-Tree $x } else { Close-Kept (Move-Kept $x 'an addon from before' 'an-addon') 'an-addon' $null } } catch { }
+    }
     Save-Status  # the tab sees the helper at once, before any website has answered
     Update-List; $listAt = Get-Date; Update-News; $newsAt = Get-Date; $wantedAt = $null; $misses = 0
     do {

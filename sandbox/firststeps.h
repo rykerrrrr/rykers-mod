@@ -21,10 +21,7 @@ unsigned g_undoneAt = 0;
 size_t g_madeAt = 0;
 ULONGLONG g_shown = 0, g_last = 0, g_mapsFrom = 0, g_byeUntil = 0;
 void keep() {
-    if (FILE* f = file(L"Rykers\\firststeps.txt", L"wb")) {
-        fprintf(f, "done=%d\n", g_done);
-        fclose(f);
-    }
+    keepf(L"Rykers\\firststeps.txt", "done=%d\n", g_done);
 }
 void read() {
     g_done = 0;

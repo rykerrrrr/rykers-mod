@@ -1049,7 +1049,7 @@ void readStepOptions(ULONGLONG t) {
     if (!f) {
         if (g_stepStamp == 0) return;
         g_stepStamp = 0, g_stepOptions = mstep::Options{};
-        if ((f = file(at, L"wb"))) fputs(mstep::kText, f), fclose(f);
+        keepText(at, mstep::kText);
         return;
     }
     char b[4000] = {};

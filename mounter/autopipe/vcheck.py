@@ -3,11 +3,12 @@ written independently of the converter. Prints OK/FAIL, triangles, vertices, dra
 Usage: python -I vcheck.py [--budget MB] [--at x,y,z] a.glb [b.glb ...]"""
 import sys, json, struct, zlib, math
 import numpy as np
-import ctypes
+import ctypes, os
+sys.path.insert(2, os.path.dirname(os.path.abspath(__file__)))
+import drawlimits
 ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)  # below normal
 
-LIM = dict(file_bytes=512 << 20, vertices=4_000_000, indices=12_000_000, textures=1024, texture_side=4096,
-           nodes_visited=100_000, texture_bytes=1 << 30)
+LIM = drawlimits.LIM
 SIG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -133,6 +134,11 @@ def check(path, budget_mb, at):
 
     st = dict(tris=0, verts=0, draws=0, textures=0, alpha={}, bbox=None)
     try:
+        # everything the drawer reads, not the colours alone: each picture once for each use
+        def head(i):
+            o, ln, s = view(j["images"][i]["bufferView"]); return struct.unpack_from(">II", b, o + 16) + (b[o + 25],)
+        cn = drawlimits.numbers(j, head, len(d)); no = drawlimits.refused(cn)
+        if no: raise ValueError("; ".join(no))
         nodes = j.get("nodes", [])
         if "scenes" in j:
             roots = j["scenes"][j.get("scene", 0)].get("nodes", [])
@@ -195,7 +201,12 @@ def check(path, budget_mb, at):
                 if len(idx):
                     st["draws"] += 1; st["alpha"][am] = st["alpha"].get(am, 0) + 1
         if nv == 0 or ni == 0: raise ValueError("no triangles")
-        st.update(tris=ni // 3, verts=nv, textures=len(used_img),
+        st["left_out"] = drawlimits.left_out(cn)
+        for i in sorted({i for i, _ in cn["used"]} - set(used_img)):
+            if j["images"][i].get("mimeType", "image/png") != "image/png" or "uri" in j["images"][i]: raise ValueError("image %d not png" % i)
+            o, ln, s = view(j["images"][i]["bufferView"]); r = png_check(b[o:o + ln], LIM["texture_side"])
+            if isinstance(r, str): raise ValueError("image %d: %s" % (i, r))
+        st.update(tris=ni // 3, verts=nv, textures=cn["textures"], uses=cn["uses"], card_mb=cn["card_mb"],
                   gpu_mib=round((nv * 32 + ni * 4 + sum(used_img.values())) / 1048576, 1))
         st["bbox_gta"] = [round(float(v), 2) for v in list(lo + at) + list(hi + at)]
         if st["gpu_mib"] > budget_mb: errs.append("over budget %.1f > %d" % (st["gpu_mib"], budget_mb))

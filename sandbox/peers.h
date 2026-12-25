@@ -123,14 +123,11 @@ void readFriends() {
     fclose(f);
 }
 void keepFriends() {
-    if (FILE* f = file(L"Rykers\\multiplayer.txt", L"wb")) {
-        fprintf(f, "# Playing together (Friends tab of the spawn menu).\r\n# address: only if you opened a port in your router: the address others see you under, like 203.0.113.5\r\n"
+    keepf(L"Rykers\\multiplayer.txt", "# Playing together (Friends tab of the spawn menu).\r\n# address: only if you opened a port in your router: the address others see you under, like 203.0.113.5\r\n"
                    "# relay and relaykey: only for who hosts over a server of their own (relay\\README.txt). Never give the key away: friends don't need it.\r\n"
                    "# onlist: 1 shows your game on the list of games. password: asked of who joins from there. pickup: 1 lets friends pick you up with the Physics Weapon. hurt: 1 lets them hurt you. athost: 1 puts you next to the host when you join. map: 1 shows friends on your map, 2 on a small one the mod draws, 0 not at all. guide: 1 opens the tab with how it works, 0 with the list of games.\r\n"
                    "name=%s\r\naddress=%s\r\nport=%d\r\nrelay=%s\r\nrelaykey=%s\r\nonlist=%d\r\npassword=%s\r\npickup=%d\r\nhurt=%d\r\nathost=%d\r\nmap=%d\r\nguide=%d\r\nsixm=%d\r\n",
                 g_name.c_str(), g_public.c_str(), g_port, g_relay.c_str(), g_relayKey.c_str(), int(g_onList), g_password.c_str(), int(g_mayCarry), int(g_mayHurt), int(g_atHost), g_onMap ? g_mapDrawn ? 2 : g_storyPins ? 3 : 1 : 0, int(g_guide), int(g_sixm.on));
-        fclose(f);
-    }
 }
 
 // ---- The clipboard ----

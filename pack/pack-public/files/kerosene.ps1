@@ -1,9 +1,9 @@
 # Rykers Mod needs Kerosene (which brings ViceHook). The public pack has neither: INSTALL only looks that they are there and new enough.
 # Nothing here, or anywhere in this pack, installs, updates, changes or removes Kerosene or ViceHook. Only read.
 $KeroseneMin = '0.11.0-alpha'     # older ones: INSTALL stops. make-public-pack.ps1 writes the release's values into these two lines
-$KeroseneTested = '0.11.0-alpha'  # newer ones: INSTALL says so and goes on
+$KeroseneTested = '0.14.5-alpha'  # newer ones: INSTALL says so and goes on
 $KeepOut = '^(Kerosene\.asi|ViceHook\.dll|Kerosene\\.*)$'  # common.ps1 never puts in, changes or takes out a file with such a name in the mods folder
-$KeroseneWhere = "Get Kerosene first: you can get it from inside Americas Launcher, on its Kerosene tab.`nIt brings ViceHook with it. Rykers Mod does not install it for you.`nThen start INSTALL again."
+$KeroseneWhere = "Get Kerosene first. Americas Launcher: open Mods in it, find Kerosene, press Install and pick Vodka.`nVodka's own launcher: get Kerosene's zip with larp in its name, unzip it and start install.bat in it.`nIt brings ViceHook with it. Rykers Mod does not install it for you.`nThen start INSTALL again."
 function Get-KeroseneVersion([string]$asi) {  # read the way Kerosene's own update.bat reads it; '' when it can't tell
     try { $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($asi)) } catch { return '' }
     $m = [regex]::Match($t, 'KEROSENE-VERSION:([0-9A-Za-z.+-]{1,40}):'); if ($m.Success) { return $m.Groups[1].Value }

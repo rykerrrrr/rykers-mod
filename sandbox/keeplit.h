@@ -126,10 +126,7 @@ bool keepLitOn() {
 }
 void setKeepLit(bool on) {
     keeplit::g_on = on, keeplit::g_read = true;
-    if (FILE* f = file(L"Rykers\\keeplit.txt", L"wb")) {
-        fprintf(f, "on=%d\nahead=%.2f\nlow=%.2f\nmodel=%016llX\ncollide=%d\nevery=%d\nsink=%.1f\n", on, keeplit::kAhead, keeplit::kLow, keeplit::kModel, keeplit::kCollide, keeplit::kEvery, keeplit::kSink);
-        fclose(f);
-    }
+    keepf(L"Rykers\\keeplit.txt", "on=%d\nahead=%.2f\nlow=%.2f\nmodel=%016llX\ncollide=%d\nevery=%d\nsink=%.1f\n", on, keeplit::kAhead, keeplit::kLow, keeplit::kModel, keeplit::kCollide, keeplit::kEvery, keeplit::kSink);
 }
 bool keptLit(const Entity& e) { return keeplit::g.e.valid() && e == keeplit::g.e; }  // guns.h mayTouch: never to be touched
 void keepLitOff(const char* why) { keeplit::g.want = false, keeplit::off(why); }

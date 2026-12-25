@@ -6,8 +6,9 @@ RYKERS MOD {VERSION}, Early Access Alpha, for GTA VI on PC
 {SIGNED}
 3. Double-click START HERE - Install Rykers Mod.
 4. Press Install. When it says "It worked", press Play.
-Keep this folder. START HERE is the Rykers Mod app: the same file also
-updates, fixes and removes the mod.
+Keep this folder. Once the mod is in, START HERE is called Rykers Mod:
+open it each time you want to play. It also updates, fixes and removes
+the mod.
 {/SIGNED}
 {UNSIGNED}
 3. This is a test version. Open the folder START HERE to install.
@@ -25,13 +26,15 @@ In the game: load your story and save. Then press * twice (Shift + 8, or
 * on the number pad). Hold Q for the menu.
 {/HAND}
 
-Windows may show a blue box the first time, because this mod is new.
+Windows shows a warning the first time? That is because this mod is new.
 1. Click More info.
-2. Click Run anyway. Only do this if you got it from our page.
-No Run anyway button? Then Windows blocks new apps on this PC. Don't
+2. Click Run anyway.
+A small window with only Run and Cancel? Click Run.
+Only do this if you got it from our page.
+Neither of these buttons? Then Windows blocks new apps on this PC. Don't
 switch your protection off. Tell us.
 
-A newer version? Open START HERE: it looks for one each time. Press
+A newer version? Open the app: it looks for one each time. Press
 Update. Or get the new download, unzip it, and open START HERE in it.
 
 This is an unofficial fan mod. It is not made by, supported by or connected
@@ -47,7 +50,10 @@ WHAT YOU NEED
   with Vodka 0.8.1. On any other build of the game the mod stays off.
 - KEROSENE, the mod loader, version {KEROSENE_MIN} or newer.
   It brings ViceHook with it. Tested with {KEROSENE_TESTED}.
-  You can get Kerosene from inside Americas Launcher.
+  Americas Launcher: open Mods in it, find Kerosene, press Install and pick
+  Vodka.
+  Vodka's own launcher: get Kerosene's zip with "larp" in its name from
+  Kerosene's own page, unzip it and start install.bat in it.
 - Windows 10 or 11, a keyboard and a mouse. A controller works for walking
   and driving, but it can't open the menu yet.
 - For maps: the games the maps are from, and DLSS, FSR or XeSS turned on
@@ -58,9 +64,10 @@ None of these are in this zip. The app tells you what is missing.
 
 WHERE THE MOD GOES
 ------------------
-The app puts it into your mods folder, %LOCALAPPDATA%\larp\mods, or into
-the mods folder beside your own vodka.exe. It copies your saves first and
-shows everything it does. All files go in, or none.
+The app puts it where your game looks for mods: the folder "mods" beside the
+vodka.exe that your launcher starts, or %LOCALAPPDATA%\larp\mods if your
+mods are there. It copies your saves first and shows everything it does.
+All files go in, or none.
 
 {SIGNED}
 If the app does not work: the folder with that name has the same as plain
@@ -131,8 +138,9 @@ Early: Half-Life, Opposing Force, Blue Shift, Sven Co-op.
    how far it is.
 3. Turn on DLSS, FSR or XeSS in the game's graphics settings.
 The maps are made on your PC from your own games. None are in this zip.
-Maps need Vodka 0.8.1. "Maps can't be shown right now"? Open the Rykers
-Mod app and press Fix.
+Maps are tested with Vodka 0.8.1. On Vodka-RDNA we tried them too, but on
+an NVIDIA card only. AMD card? Please tell us how it goes.
+"Maps can't be shown right now"? Open the Rykers Mod app and press Fix.
 Known bugs:
 - Maps use an early, temporary collision system, and it is buggy. You may
   find holes, unseen walls and doorways you can't get through, and things
@@ -143,7 +151,11 @@ Known bugs:
   to the world. They work normally in the game's own city.
 - The map's own people stand there and turn to you, but they don't walk
   or talk yet, and you walk through them.
-- Some pictures in the menu may be missing. You then see a simple symbol.
+- Story scenes on maps don't play, like a game's intro. You may still hear
+  their sounds. TV screens on maps stay blank.
+- Some menu pictures may be missing or not load, most likely those of
+  props from your other games. You then see a simple symbol instead. The
+  prop itself still works.
 All of them: files\KNOWN-BUGS.txt.
 
 
@@ -181,6 +193,9 @@ load without it.
 The helper asks stream.striatagames.com for the list and gets addons from
 GitHub. Like every website they see your internet address; nothing else
 about you is sent.
+Files you added to an addon or changed in it are never deleted. When the
+addon is updated or you unsubscribe, they move to
+%LOCALAPPDATA%\RykersMod\Your files from Workshop addons
 Don't want it? Delete files\workshop-sync.ps1.
 
 
@@ -213,8 +228,8 @@ IF IT DOESN'T WORK
 WHAT EACH FILE DOES
 -------------------
 {SIGNED}
-START HERE - Install Rykers Mod   the app: install, update, fix, remove,
-                       play
+START HERE - Install Rykers Mod   the app: install, play, update, fix,
+                       remove. Its name is Rykers Mod once the mod is in
 If the app does not work\   the same as scripts to double-click
 {/SIGNED}
 {UNSIGNED}

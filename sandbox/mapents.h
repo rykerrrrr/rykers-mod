@@ -328,7 +328,7 @@ void readOption() {
 }
 void writeOption() {
     sea::look(true);  // the player may just have changed it
-    if (FILE* f = file(L"Rykers\\maplife.txt", L"wb")) fprintf(f, "on=%d\nsounds=%d\nmaykill=%d\npeople=%d\nloose=%d\nbreak=%d\nown=%d\nsea=%d\n", g_on, int(noise::g_volume), g_mayKill, folk::g_want, loose::g_want, g_breaks, stand::g_want, sea::g_way), fclose(f);
+    keepf(L"Rykers\\maplife.txt", "on=%d\nsounds=%d\nmaykill=%d\npeople=%d\nloose=%d\nbreak=%d\nown=%d\nsea=%d\n", int(g_on), int(noise::g_volume), int(g_mayKill), int(folk::g_want), int(loose::g_want), int(g_breaks), int(stand::g_want), int(sea::g_way));
     sea::g_add = false;
 }
 
@@ -588,11 +588,13 @@ const char* line() {  // on the map's page
 }
 bool keepWeather() {  // the player's own choice, by their own click
     if (!maps::g_here.on) return false;
+    const std::wstring to = beside(maps::g_here.map, L".env.txt"), now = to + L".new";  // first beside it: a full disk leaves the one from before
     FILE* f = nullptr;
-    if (_wfopen_s(&f, beside(maps::g_here.map, L".env.txt").c_str(), L"wb") || !f) return false;
+    if (_wfopen_s(&f, now.c_str(), L"wb") || !f) return false;
     const std::string s = env::keepText();
-    const bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
-    return fclose(f) == 0 && ok;
+    const bool whole = fwrite(s.data(), 1, s.size(), f) == s.size(), ok = fclose(f) == 0 && whole && MoveFileExW(now.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) DeleteFileW(now.c_str());
+    return ok;
 }
 }  // namespace maplife
 bool onLadder() { return maplife::ladder::holds(); }

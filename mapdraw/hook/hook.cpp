@@ -30,7 +30,8 @@ extern "C" extern const int SL_Close, SL_Reset, SL_ClearState, SL_DrawInstanced,
     SL_SetGraphicsRootShaderResourceView, SL_SetComputeRootShaderResourceView, SL_SetGraphicsRootUnorderedAccessView, SL_SetComputeRootUnorderedAccessView, SL_IASetPrimitiveTopology,
     SL_IASetIndexBuffer, SL_IASetVertexBuffers, SL_RSSetViewports, SL_RSSetScissorRects, SL_OMSetStencilRef, SL_OMSetRenderTargets, SL_ResourceBarrier, SL_Barrier, SL_ClearRenderTargetView,
     SL_Dispatch, SL_CopyResource, SD_CreateCommandQueue, SD_CreateGraphicsPipelineState, SD_CreatePipelineState, SD_CreateCommandList,
-    SD_CreateCommandList1, SD_CreateRenderTargetView, SD_CreateDepthStencilView, SQ_ExecuteCommandLists, LIST_SLOTS;
+    SD_CreateCommandList1, SD_CreateRenderTargetView, SD_CreateDepthStencilView, SQ_ExecuteCommandLists, LIST_SLOTS,
+    SL_BeginRenderPass, SL_ExecuteBundle, SL_SetProtectedResourceSession, SL_OMSetFrontAndBackStencilRef, SL_RSSetDepthBias, SL_IASetIndexBufferStripCutValue, LIST9_SLOTS;
 
 using List = ID3D12GraphicsCommandList7;
 
@@ -56,10 +57,12 @@ void box_opening(int start); void box_life(); void box_step(const char* text); i
 extern std::atomic<uint64_t> mp_size;                              // height << 32 | width of the upscaler's input; 0: stay out
 extern std::atomic<uint32_t> mp_count[8];                          // for the log: candidates, marks, ends without draws, sends, resent
 }
-enum { C_CANDIDATE, C_MARK, C_EMPTY, C_SENT, C_RESENT, C_LISTS };
+enum { C_CANDIDATE, C_MARK, C_EMPTY, C_SENT, C_RESENT, C_LISTS, C_UNKNOWN };
 static void say(const char* f, ...) { char b[600]; va_list a; va_start(a, f); vsnprintf(b, sizeof b, f, a); va_end(a); mp_say(b); }
 static bool g_check, g_noRestore; static int g_trip;   // the test program's own switches; trip: a fault made on purpose: 1 at the queue, 2 at a list, 3 at our draw, 4 a stack without end
 extern "C" void hook_trip(int at) { g_trip = at; }
+// A Vodka this was not tested with (src/other.rs): calls the tested one never makes are looked at too, so that a list whose state is not all known is left alone.
+static bool g_careful, g_list9; extern "C" void hook_careful() { g_careful = true; }
 static __declspec(noinline) int deep(volatile int* p) { volatile int x[200]; x[0] = *p + 1; return deep(x) + x[0]; }
 static void trip(int at) { if (g_trip != at && !(g_trip == 4 && at == 2)) return; if (g_trip == 4) { volatile int z = 0; deep(&z); } *(volatile int*)(uintptr_t)(0x10 + at) = 1; }
 
@@ -111,7 +114,7 @@ struct Event { bool mark; uint64_t id; int32_t slot; bool sent; };
 struct Tally { ID3D12PipelineState* pso; UINT ref; UINT n; };
 struct Shadow {
     void** own; void* old[160];   // an open list's method table lies in the list itself (Agility 620, without the debug layer)
-    List* list; ID3D12PipelineState* pso; bool rays; UINT heapN; ID3D12DescriptorHeap* heaps[2]; Roots g, c; D3D12_PRIMITIVE_TOPOLOGY topo; D3D12_VERTEX_BUFFER_VIEW vb[2]; D3D12_INDEX_BUFFER_VIEW ib;
+    List* list; ID3D12PipelineState* pso; bool rays; ID3D12StateObject* rayState; UINT heapN; ID3D12DescriptorHeap* heaps[2]; Roots g, c; D3D12_PRIMITIVE_TOPOLOGY topo; D3D12_VERTEX_BUFFER_VIEW vb[2]; D3D12_INDEX_BUFFER_VIEW ib;
     UINT vpN, scN; D3D12_VIEWPORT vp[16]; D3D12_RECT sc[16]; UINT stencil;
     bool bound, touched, fired; UINT targetN; ID3D12Resource* target[9]; DXGI_FORMAT dsv; SIZE_T handles[9];
     Tally tally[6]; std::vector<Event> events; uint64_t marked;
@@ -166,7 +169,7 @@ static bool rightCard(List* l) {
 static void learnFrom(Shadow& s);
 static void fire(List* l, Shadow& s) {
     if (!s.bound || s.fired) return;
-    if (!s.whole) { s.fired = true; return; }
+    if (!s.whole) { s.fired = true; mp_count[C_UNKNOWN]++; return; }
     if (!s.touched) { mp_count[C_EMPTY]++; return; }
     if (!rightCard(l)) { s.fired = true; memset(s.tally, 0, sizeof s.tally); return; }
     learnFrom(s); s.fired = true; if (g_dead.load(std::memory_order_relaxed)) return;
@@ -190,7 +193,7 @@ static void fire(List* l, Shadow& s) {
     // touched, but its tables and constants are set again too, as a change of heaps unsets tables on some drivers.
     putRoots(l, s.g, false);
     if (s.c.sig) { old<SetRoot>(l, SL_SetComputeRootSignature)(l, k.root); putRoots(l, s.c, true); }
-    if (s.pso) setp(l, s.pso);
+    if (s.rays) old<void(STDMETHODCALLTYPE*)(List*, ID3D12StateObject*)>(l, SL_SetPipelineState1)(l, s.rayState); else if (s.pso) setp(l, s.pso);
     if (s.vpN) vp(l, s.vpN, s.vp); if (s.scN) sc(l, s.scN, s.sc);
     auto vb = old<void(STDMETHODCALLTYPE*)(List*, UINT, UINT, const D3D12_VERTEX_BUFFER_VIEW*)>(l, SL_IASetVertexBuffers); for (UINT i = 0; i < 2; i++) vb(l, i, 1, s.vb[i].BufferLocation ? &s.vb[i] : nullptr);
     topo(l, s.topo); old<void(STDMETHODCALLTYPE*)(List*, const D3D12_INDEX_BUFFER_VIEW*)>(l, SL_IASetIndexBuffer)(l, s.ib.BufferLocation ? &s.ib : nullptr); ref(l, s.stencil);
@@ -218,7 +221,7 @@ static void noteRule(ID3D12PipelineState* p, const D3D12_DEPTH_STENCIL_DESC& d) 
 // ---- The list's calls
 static void hold(void* l, bool open);
 #define H(ret, name, ...) static ret STDMETHODCALLTYPE h_##name(List* l, __VA_ARGS__)
-H(void, SetPipelineState, ID3D12PipelineState* p) { of(l).pso = p; old<decltype(&h_SetPipelineState)>(l, SL_SetPipelineState)(l, p); }
+H(void, SetPipelineState, ID3D12PipelineState* p) { auto& s = of(l); s.pso = p; s.rays = false; old<decltype(&h_SetPipelineState)>(l, SL_SetPipelineState)(l, p); }
 H(void, SetDescriptorHeaps, UINT n, ID3D12DescriptorHeap* const* h) { auto& s = of(l); s.heapN = n < 2 ? n : 2; for (UINT i = 0; i < n && i < 2; i++) s.heaps[i] = h[i]; old<decltype(&h_SetDescriptorHeaps)>(l, SL_SetDescriptorHeaps)(l, n, h); }
 H(void, GRootSig, ID3D12RootSignature* r) { of(l).g.begin(r); old<decltype(&h_GRootSig)>(l, SL_SetGraphicsRootSignature)(l, r); }
 H(void, CRootSig, ID3D12RootSignature* r) { of(l).c.begin(r); old<decltype(&h_CRootSig)>(l, SL_SetComputeRootSignature)(l, r); }
@@ -272,7 +275,9 @@ static bool ours(const Shadow& s, ID3D12Resource* r) { for (int i = 0; i < 7; i+
 H(void, OldBarrier, UINT n, const D3D12_RESOURCE_BARRIER* b) { auto& s = of(l); if (s.bound && !s.fired) for (UINT i = 0; i < n; i++) if (b[i].Type != D3D12_RESOURCE_BARRIER_TYPE_UAV && (b[i].Type == D3D12_RESOURCE_BARRIER_TYPE_ALIASING || ours(s, b[i].Transition.pResource))) { fire(l, s); break; } old<decltype(&h_OldBarrier)>(l, SL_ResourceBarrier)(l, n, b); }
 H(void, Barrier, UINT32 n, const D3D12_BARRIER_GROUP* g) {
     auto& s = of(l);
-    if (s.bound && !s.fired) for (UINT i = 0; i < n; i++) if (g[i].Type == D3D12_BARRIER_TYPE_TEXTURE) for (UINT k = 0; k < g[i].NumBarriers; k++) { auto& b = g[i].pTextureBarriers[k]; if ((b.LayoutBefore == D3D12_BARRIER_LAYOUT_RENDER_TARGET || b.LayoutBefore == D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE) && ours(s, b.pResource)) { fire(l, s); i = n - 1; break; } }
+    if (s.bound && !s.fired) for (UINT i = 0; i < n; i++) if (g[i].Type == D3D12_BARRIER_TYPE_TEXTURE) for (UINT k = 0; k < g[i].NumBarriers; k++) { auto& b = g[i].pTextureBarriers[k]; if ((b.LayoutBefore == D3D12_BARRIER_LAYOUT_RENDER_TARGET || b.LayoutBefore == D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE) && ours(s, b.pResource)) { fire(l, s); i = n - 1; break; }
+        // Out of a layout the pass was never seen drawn in: whether something may still be drawn here is not known.
+        if (g_careful && s.touched && ours(s, b.pResource)) { s.fired = true; mp_count[C_UNKNOWN]++; i = n - 1; break; } }
     old<decltype(&h_Barrier)>(l, SL_Barrier)(l, n, g);
 }
 static HRESULT STDMETHODCALLTYPE h_Close(List* l) { auto& s = of(l); fire(l, s); s.bound = false; s.targetN = 0; memset(s.handles, 0, sizeof s.handles); HRESULT r = old<decltype(&h_Close)>(l, SL_Close)(l); hold(l, false); return r; }
@@ -282,15 +287,28 @@ static UINT stepOf(List* l) { ComPtr<ID3D12Device> d; return FAILED(l->GetDevice
 H(HRESULT, Reset, ID3D12CommandAllocator* a, ID3D12PipelineState* p) { trip(2); auto& s = of(l); given(s); HRESULT r = old<decltype(&h_Reset)>(l, SL_Reset)(l, a, p); if (FAILED(r)) return r; hold(l, true); s.begin(); s.pso = p; if (!s.rtvStep) s.rtvStep = stepOf(l); s.whole = true; if (t_upscaling) of(l); return r; }
 H(void, ClearState, ID3D12PipelineState* p) { auto& s = of(l); fire(l, s); auto e = std::move(s.events); auto m = s.marked; s.begin(); s.events = std::move(e); s.marked = m; s.pso = p; old<decltype(&h_ClearState)>(l, SL_ClearState)(l, p); hold(l, true); }
 
+// Only on a Vodka that was not tested. What these set can't be set back by this file, or is not kept by it: from there on the list is not known, until its next Reset.
+static void strange(List* l, const char* what) { of(l).whole = false; static std::atomic<int> told{0}; if (told++ < 3) say("a list with a call the tested Vodka never makes (%s): left alone from there on", what); }
+H(void, Rays, ID3D12StateObject* p) { auto& s = of(l); s.rays = true; s.rayState = p; old<decltype(&h_Rays)>(l, SL_SetPipelineState1)(l, p); }
+H(void, RenderPass, UINT n, const D3D12_RENDER_PASS_RENDER_TARGET_DESC* r, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* d, D3D12_RENDER_PASS_FLAGS f) { auto& s = of(l); fire(l, s); s.bound = s.fired = s.touched = false; s.targetN = 0; memset(s.handles, 0, sizeof s.handles); old<decltype(&h_RenderPass)>(l, SL_BeginRenderPass)(l, n, r, d, f); }
+H(void, Bundle, ID3D12GraphicsCommandList* b) { auto& s = of(l); if (s.bound) s.touched = true; strange(l, "a bundle"); old<decltype(&h_Bundle)>(l, SL_ExecuteBundle)(l, b); }
+H(void, Protected, ID3D12ProtectedResourceSession* p) { if (p) strange(l, "protected memory"); old<decltype(&h_Protected)>(l, SL_SetProtectedResourceSession)(l, p); }
+H(void, TwoRefs, UINT a, UINT b) { of(l).stencil = a; if (a != b) strange(l, "two stencil references"); old<decltype(&h_TwoRefs)>(l, SL_OMSetFrontAndBackStencilRef)(l, a, b); }
+H(void, DepthBias, FLOAT a, FLOAT b, FLOAT c) { strange(l, "a depth bias"); old<decltype(&h_DepthBias)>(l, SL_RSSetDepthBias)(l, a, b, c); }
+H(void, StripCut, D3D12_INDEX_BUFFER_STRIP_CUT_VALUE v) { strange(l, "a strip cut value"); old<decltype(&h_StripCut)>(l, SL_IASetIndexBufferStripCutValue)(l, v); }
+
 #define P(slotname, fn) {slotname, (void*)h_##fn}
-static const std::vector<Put>& allPuts() {
-    static const std::vector<Put> v = {P(SL_Close, Close), P(SL_Reset, Reset), P(SL_ClearState, ClearState), P(SL_SetPipelineState, SetPipelineState), P(SL_SetDescriptorHeaps, SetDescriptorHeaps), P(SL_SetGraphicsRootSignature, GRootSig), P(SL_SetComputeRootSignature, CRootSig),
+static std::vector<Put> madePuts() {
+    std::vector<Put> v = {P(SL_Close, Close), P(SL_Reset, Reset), P(SL_ClearState, ClearState), P(SL_SetPipelineState, SetPipelineState), P(SL_SetDescriptorHeaps, SetDescriptorHeaps), P(SL_SetGraphicsRootSignature, GRootSig), P(SL_SetComputeRootSignature, CRootSig),
         P(SL_SetGraphicsRootDescriptorTable, GTable), P(SL_SetComputeRootDescriptorTable, CTable), P(SL_SetGraphicsRootConstantBufferView, GCbv), P(SL_SetComputeRootConstantBufferView, CCbv), P(SL_SetGraphicsRootShaderResourceView, GSrv), P(SL_SetComputeRootShaderResourceView, CSrv),
         P(SL_SetGraphicsRootUnorderedAccessView, GUav), P(SL_SetComputeRootUnorderedAccessView, CUav), P(SL_SetGraphicsRoot32BitConstant, GConst), P(SL_SetComputeRoot32BitConstant, CConst), P(SL_SetGraphicsRoot32BitConstants, GConsts), P(SL_SetComputeRoot32BitConstants, CConsts),
         P(SL_IASetPrimitiveTopology, Topology), P(SL_IASetIndexBuffer, IndexBuffer), P(SL_IASetVertexBuffers, VertexBuffers), P(SL_RSSetViewports, Viewports), P(SL_RSSetScissorRects, Scissors), P(SL_OMSetStencilRef, StencilRef), P(SL_OMSetRenderTargets, Targets), P(SL_ResourceBarrier, OldBarrier),
         P(SL_Barrier, Barrier), P(SL_DrawInstanced, Draw), P(SL_DrawIndexedInstanced, DrawIndexed), P(SL_DispatchMesh, Mesh), P(SL_ExecuteIndirect, Indirect), P(SL_ClearRenderTargetView, ClearRtv), P(SL_Dispatch, Dispatch), P(SL_CopyResource, CopyRes)};
+    if (g_careful) v.insert(v.end(), {P(SL_SetPipelineState1, Rays), P(SL_BeginRenderPass, RenderPass), P(SL_ExecuteBundle, Bundle), P(SL_SetProtectedResourceSession, Protected)});
+    if (g_careful && g_list9) v.insert(v.end(), {P(SL_OMSetFrontAndBackStencilRef, TwoRefs), P(SL_RSSetDepthBias, DepthBias), P(SL_IASetIndexBufferStripCutValue, StripCut)});
     return v;
 }
+static const std::vector<Put>& allPuts() { static const std::vector<Put> v = madePuts(); return v; }   // first asked for by takeList's hold
 // After a list is made, reset or closed: its table is another one, or has been written again. Put our entries where they are not.
 // A new list's table is made from the shared one of closed lists, so there only Reset is replaced (nothing else may be called on a closed list).
 static const std::vector<Put>& closedPuts() { static const std::vector<Put> v = {P(SL_Reset, Reset)}; return v; }
@@ -301,7 +319,7 @@ static bool foreign(void** vt) {
 }
 static void hold(void* l, bool open) {
     if (!g_dead.load(std::memory_order_relaxed) && foreign(*(void***)l)) return; if (g_dead.load(std::memory_order_relaxed) && !find(l)) return;
-    Shadow& s = of(l); void** vt = *(void***)l; if ((char*)vt < (char*)l || (char*)vt >= (char*)l + 65536) { s.own = nullptr; patch(vt, LIST_SLOTS, open ? allPuts() : closedPuts(), open ? "open list, shared table" : "closed list, shared table", K_LIST); return; }
+    Shadow& s = of(l); void** vt = *(void***)l; if ((char*)vt < (char*)l || (char*)vt >= (char*)l + 65536) { s.own = nullptr; patch(vt, g_list9 ? LIST9_SLOTS : LIST_SLOTS, open ? allPuts() : closedPuts(), open ? "open list, shared table" : "closed list, shared table", K_LIST); return; }
     static std::atomic<bool> told{false}; if (!told.exchange(true)) say("hook: a drawing list, %d calls (they were of %s, the table lies in the list)", (int)allPuts().size(), box_name(vt[SL_Reset]));
     for (auto& p : allPuts()) { if (vt[p.slot] != p.fn) { if (open || p.slot == SL_Reset) noteCore(K_LIST, p.slot, vt[p.slot]); s.old[p.slot] = vt[p.slot]; vt[p.slot] = p.fn; } else if (!s.old[p.slot]) for (int i = 0; i < g_tableN; i++) if (g_tables[i].at[SL_Reset] == (void*)h_Reset && g_tables[i].old[p.slot]) { s.old[p.slot] = g_tables[i].old[p.slot]; break; } }
     s.own = vt;
@@ -312,7 +330,9 @@ static bool drawing(D3D12_COMMAND_LIST_TYPE t) { return t == D3D12_COMMAND_LIST_
 static std::atomic<bool> g_lists_{false};
 static void takeList(void* made) {
     ComPtr<List> l; if (!made || FAILED(((IUnknown*)made)->QueryInterface(IID_PPV_ARGS(&l)))) { mp_off("no ID3D12GraphicsCommandList7"); g_dead = true; return; }
-    if ((void*)l.Get() != made) { mp_off("the newest list interface is another object"); g_dead = true; return; } hold(made, false);
+    if ((void*)l.Get() != made) { mp_off("the newest list interface is another object"); g_dead = true; return; }
+    // Asked once, for the first list: all of one Direct3D are of one kind.
+    if (g_careful) { static const bool nine = [&] { ComPtr<ID3D12GraphicsCommandList9> n; return SUCCEEDED(l.As(&n)) && (void*)n.Get() == made; }(); g_list9 = nine; } hold(made, false);
 }
 // A list made before the lists were looked at: it is closed now and waits to be sent, so nobody records on it before this call is over.
 static void meet(ID3D12CommandList* l) { if (!l || !drawing(l->GetType())) return; takeList(l); }

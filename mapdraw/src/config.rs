@@ -22,7 +22,7 @@ pub(crate) enum Mode {
 #[derive(Clone, Debug)]
 pub(crate) struct Config {
     pub(crate) mode: Mode,
-    /// Also with a Vodka this was not tested with.
+    /// Also with a Vodka this was not tested with, step by step (`other`). Off: only with the tested one.
     pub(crate) any_vodka: bool,
     /// How long a frame's list may wait for the game's upscaler call, ms (0: not at all).
     pub(crate) wait_ms: f32,
@@ -88,7 +88,7 @@ pub(crate) fn get() -> &'static Config {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
         let mut c = Config {
             mode: Mode::Draw,
-            any_vodka: false,
+            any_vodka: true,
             wait_ms: 2.0,
             guess: true,
             mesh_dir: local.as_ref().map_or(PathBuf::new(), |l| l.join("larp").join("meshes")),

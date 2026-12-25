@@ -271,10 +271,10 @@ bool titled(uint32_t number) { return g_list == READ && g_ids.count(number); }
 }  // namespace songlist
 // ---- What is kept ----
 void keepWays() {
-    if (FILE* f = file(L"Rykers\\station-ways.txt", L"wb")) {
-        for (int w = 0; w < kWays; ++w) fprintf(f, "%s %08X %d %d\r\n", kWayNames[w], kBuild, int(g_fine[w]), g_leftOver[w]);
-        fclose(f);
-    }
+    std::string all;
+    char b[100];
+    for (int w = 0; w < kWays; ++w) snprintf(b, sizeof b, "%s %08X %d %d\r\n", kWayNames[w], kBuild, int(g_fine[w]), g_leftOver[w]), all += b;
+    keepText(L"Rykers\\station-ways.txt", all);
 }
 void readAll() {
     if (g_read) return;
@@ -328,10 +328,10 @@ void readAll() {
     }
 }
 void keep() {
-    if (FILE* f = file(L"Rykers\\station-songs.txt", L"wb")) {
-        for (const Known& k : g_known) fprintf(f, "%08X %08X %2d  %s\r\n", k.station, k.track, k.wish, title(k.wish));
-        fclose(f);
-    }
+    std::string all;  // what the player taught it, song by song: whole or not at all
+    char b[300];
+    for (const Known& k : g_known) snprintf(b, sizeof b, "%08X %08X %2d  %s\r\n", k.station, k.track, k.wish, title(k.wish)), all += b;
+    keepText(L"Rykers\\station-songs.txt", all);
 }
 bool asRead() {  // this build, and the commands as they were read
     if (g_checked) return g_state != OFF;

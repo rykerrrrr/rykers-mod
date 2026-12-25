@@ -38,6 +38,14 @@ bool keepText(const wchar_t* name, const std::string& text) {
     }
     return logf("menu: %ls couldn't be written (%lu); the old one is still there", name, why), false;
 }
+bool keepf(const wchar_t* name, const char* how, ...) {  // keepText with numbers put in. For what a player set or taught the mod: file(name, L"wb") would leave it empty on a full disk
+    char b[4000];
+    va_list v;
+    va_start(v, how);
+    const int n = vsnprintf(b, sizeof b, how, v);
+    va_end(v);
+    return n >= 0 && n < int(sizeof b) && keepText(name, b);
+}
 bool waysOffByFile() { return GetFileAttributesW((modsDir() + L"Rykers\\sixm-ways-off.txt").c_str()) != INVALID_FILE_ATTRIBUTES; }  // addon\builtin.h, asked at each make next to SixM
 #include "ours.h"
 #include "lists.h"
@@ -685,25 +693,62 @@ int mostScroll(size_t n) {
     return std::max(0, int((n + g.cols - 1) / g.cols) - g.rows);
 }
 
-// The pictures: a file is opened when its button is first in view, a few each frame. ViceHook can't let go of one again, so there is an
-// end to it (a picture takes 64 KB): after that, a button shows its name.
-constexpr size_t kMostPictures = 3000;
+// The pictures: a file is opened when its button is first in view, a whole page at once (ViceHook only notes its name then and reads it in its own drawing
+// thread: its public source, 0.3.2 and 0.4.0, which has no highest number either). It can't let go of one again, so there is an end to them. One of 128 x 128 takes 64 KB of video memory, and about 70 KB beside it: all 7000 are
+// 437 MB, the pack's own 355 MB. 64 KB is the least the card gives: smaller files save nothing before 80 x 80, and those are blurred at 1440p (158 pixels
+// high there). kMostPictures is the one number for it: with 7000 every picture of the pack has its place, whatever was looked at before, and 1130 of mounted
+// games. Made smaller it still holds: the others keep their share then and Props has what is left.
+// Without room a button has our symbol and its name.
+constexpr int kMostPictures = 7000;
+constexpr int MOUNTED = PILLS;  // the pills are the animals and need no share of their own: this one is for the props of the mounted games
+struct Share { int kept, used; } g_shares[] = {{std::min(4100, kMostPictures - 1970), 0}, {310, 0}, {240, 0}, {100, 0}, {880, 0}, {240, 0}, {200, 0}};  // PROPS to PILLS
+static_assert(kMostPictures >= 2500, "Props needs some too");
 std::unordered_map<uint64_t, int> g_pictures;
 int g_fresh = 0;
-int picture(int tab, const Item& i) {
+// What flies by opens none: more than a page went past in the last 300 ms, and it is still moving
+bool g_flies = false;
+void watchScroll(int page) {
+    static std::vector<std::pair<ULONGLONG, int>> moved;  // when, and how many rows
+    static int was = 0;
+    const ULONGLONG t = GetTickCount64();
+    if (!g_scroll) moved.clear();  // the top is where a tab opens
+    else if (g_scroll != was) moved.push_back({t, std::abs(g_scroll - was)});
+    was = g_scroll;
+    while (!moved.empty() && t - moved.front().first >= 300) moved.erase(moved.begin());
+    int rows = 0;
+    for (const auto& m : moved) rows += m.second;
+    g_flies = rows > page && t - moved.back().first < 100;
+}
+Share& shareOf(int tab, const Item& i) {
+    if (!i.look.empty()) return g_shares[MOUNTED];
+    if (tab == PROPS && g_tab > PILLS) return g_shares[ITEMS];  // the few you picked yourself: in Favorites, Dupes, Addons
+    return g_shares[tab == PILLS ? ANIMALS : tab > PILLS ? PEOPLE : tab];  // above the pills: Player Model
+}
+bool mayOpen(const Share& mine) {
+    int all = 0;  // those open, and the room kept for others
+    for (const Share& s : g_shares) all += std::max(s.used, s.kept);
+    return mine.used < mine.kept || all < kMostPictures;
+}
+std::string pictureFile(int tab, const Item& i) {
+    if (!i.look.empty()) return hl2::icon(i);  // the player's own: mesh folder\icons\<game>\<name>.png
+    char path[64];
+    snprintf(path, sizeof path, tab == WEAPONS ? "Rykers\\icons\\w%08llX.png" : "Rykers\\icons\\%016llX.png", static_cast<unsigned long long>(i.key));
+    return path;
+}
+int picture(int tab, const Item& i) {  // -1: none, -2: not yet
     const auto it = g_pictures.find(i.key);
     if (it != g_pictures.end()) return it->second;
     if (!i.look.empty() && !hl2::made(i)) return -1;  // its picture comes with it: its name till then
-    if (g_fresh <= 0 || g_pictures.size() >= kMostPictures) return g_fresh <= 0 ? -2 : -1;  // -2: not yet
-    --g_fresh;
-    if (!i.look.empty()) return g_pictures[i.key] = createTexture(hl2::icon(i).c_str());  // the player's own: mesh folder\icons\<game>\<name>.png
-    char path[64];
-    snprintf(path, sizeof path, tab == WEAPONS ? "Rykers\\icons\\w%08llX.png" : "Rykers\\icons\\%016llX.png", static_cast<unsigned long long>(i.key));
-    return g_pictures[i.key] = createTexture(path);
+    Share& share = shareOf(tab, i);
+    if (!mayOpen(share)) return -1;
+    if (g_flies) return -2;
+    const int p = createTexture(pictureFile(tab, i).c_str());
+    share.used += p >= 0;
+    return g_pictures[i.key] = p;
 }
 #include "favorites.h"
 namespace news { void look(); std::string line(); }  // news.h
-namespace workshop { bool mayLoad(const std::string& id, std::string* why); bool shown(); void look(ULONGLONG t); bool click(float x, float y); bool wheel(int v); void draw(float mx, float my); }  // workshop.h
+namespace workshop { bool mayLoad(const std::string& id, std::string* why); bool shown(); void look(ULONGLONG t); void tellKept(); bool click(float x, float y); bool wheel(int v); void draw(float mx, float my); }  // workshop.h
 #include "addons.h"
 void listBuilds();  // builds.h
 void dupesShown();
@@ -719,6 +764,7 @@ void open(ULONGLONG t) {
     addons::show();
     workshop::look(t);
     g_longUntil = 0;  // what was said before would lie over the menu
+    workshop::tellKept();
     news::look();
     if (((g_tab == ADDONS || g_tab == WORKSHOP) && !tabOn(g_tab)) || tabSoon(g_tab)) g_tab = PROPS;
     if (g_tab == DUPES) dupesShown();
@@ -1006,6 +1052,7 @@ void draw(float mx, float my) {
     const Grid g = grid();
     const int most = mostScroll(v.size());
     g_scroll = std::min(g_scroll, most);
+    watchScroll(g.rows);
     const Item* under = nullptr;
     Box where{};
     for (int i = 0; g_tab != EFFECTS && i < g.cols * g.rows; ++i) {
@@ -1018,7 +1065,8 @@ void draw(float mx, float my) {
         if (g_tab == DUPES) { drawDupe(*v[k], b, hot); continue; }
         if (g_tab == MAPS) { drawMapTile(*v[k], b, mx, my); continue; }
         if (g.pics) {
-            const int p = v[k]->key < 0x100 ? -1 : picture(tabOf(*v[k]), *v[k]);
+            int p = v[k]->key < 0x100 ? -1 : picture(tabOf(*v[k]), *v[k]);
+            if (p == -2) p = -1;  // its symbol and name till the picture is there
             const float h = b.h * .96f, w = h / g_wide;
             if (p >= 0) drawImage(p, b.x + (b.w - w) / 2, b.y + (b.h - h) / 2, w, h, 1.f);
             else if (p == -1 && (v[k]->key < 0x100 && tabOf(*v[k]) != ITEMS || !v[k]->look.empty() || hl2::on())) nameIn(b, hl2::on() || !v[k]->look.empty() ? spaced(v[k]->name) : v[k]->name);

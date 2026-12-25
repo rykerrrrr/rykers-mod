@@ -15,6 +15,7 @@ using System.Threading;
 sealed class Job {
     public Action<string> Say = s => { }; public Action<double> Progress = x => { }; public Action<string> Waiting = s => { };  // Waiting(null): it goes on
     public Func<bool> NoSaves = () => false;      // there are no saves to copy: go on all the same?
+    public bool Renamed;                          // the app's file got its later name just now
     public bool Warn, Bad;                        // it worked, but there is something to look at; it is no good news
     public int WaitSeconds = -1;                  // for the game to be closed. -1: until it is
     public CancellationTokenSource Cancel = new CancellationTokenSource();
@@ -22,7 +23,7 @@ sealed class Job {
 
 sealed class Work {
     readonly Place p; readonly IEdition edition; readonly Memory memory; readonly Log log; readonly Job job; public readonly Looker Looker; public Job Talk { get { return job; } }
-    public Work(Place place, IEdition ed, Memory m, Log l, Job j) { p = place; edition = ed; memory = m; log = l; job = j; Looker = new Looker(p, ed, m); }
+    public Work(Place place, IEdition ed, Memory m, Log l, Job j) { p = place; edition = ed; memory = m; log = l; job = j; Looker = new Looker(p, ed, m) { Unsure = () => HowToStart().Unsure }; p.Americas = AmericasVersion; }
 
     void Tell(string s) { job.Say(s); log.Add(s); }
     T Alone<T>(string what, Func<T> body) {  // one at a time, also beside CHECK FOR UPDATES.cmd, which holds the same name
@@ -59,9 +60,12 @@ sealed class Work {
         else if (ask && !job.NoSaves()) throw new Stop(5, "I found no saves, so I stopped. Nothing was changed.");
         return s;
     }
-    string Mods() {
-        bool moved; string m = Looker.FindMods(out moved);
+    const string NoExe = "I can't find vodka.exe, so I don't know where your game looks for mods. Press Find vodka.exe and pick the one you play with.";
+    string Mods(bool to = false) {  // to: the mod is to go in there
+        Looker.MustKnow(); bool moved; string m = Looker.FindMods(out moved);
+        if (m == null && Directory.Exists(p.Launcher) && Path.Combine(p.Release, "vodka.exe").Length > 259) throw new Stop("The folder that Vodka is in has a name that is too long for Windows, so I can't look into it. Nothing was changed. Move Vodka to a short place, such as C:\\Vodka, then press Find vodka.exe.");
         if (m == null) throw new Stop(5, "I can't find the mods folder. Press Find vodka.exe and show me where it is.");
+        if (to && memory["mods"] == "" && Looker.RunnerExe(m) == null) throw new Stop(5, NoExe + " Nothing was changed.");
         if (!Files.CanWrite(m)) throw m.Length > 235 ? new Stop("The name of the mods folder is too long for Windows, so I can't write there. Nothing was changed. Move Vodka to a short place, such as C:\\Vodka, and try again.") : new Stop("Windows doesn't let me write in the mods folder. Nothing was changed. Press Find vodka.exe and pick one outside of Program Files, or ask who looks after this PC.");
         return m;
     }
@@ -100,43 +104,73 @@ sealed class Work {
     // The files of a version, and the old copies that go. Announces them, copies the saves, puts all in
     int PutIn(Pack k, string mods, bool ask) {
         HashSet<string> known = Looker.KnownOf(k); string link = Looker.Linked(mods, k, known); if (link != null) throw new Stop(link + " Nothing was changed.");
-        List<Item> plan = Looker.Look(null).Doubles.Select(d => new Item { Rel = d, From = "" }).Concat(Plan(k, mods, known)).ToList();
-        Will(plan, mods); Saves s = CopySaves(Saves.First, ask); Tell("Putting in version " + k.Version + "."); kept = Kept(plan, mods, known); Looker.Remember(k);
+        Status now = Looker.Look(null); List<Item> plan = now.Doubles.Select(d => new Item { Rel = d, From = "" }).Concat(Plan(k, mods, known)).ToList();
+        List<Looker.Mine> own = OwnThings(now, mods, k, known); plan.RemoveAll(i => own.Any(o => o.Item.Rel.Equals(i.Rel, StringComparison.OrdinalIgnoreCase)));
+        Will(plan, mods); Saves s = CopySaves(Saves.First, ask); BringAlong(own, mods); Tell("Putting in version " + k.Version + "."); kept = bring + Kept(plan, mods, known); Looker.Remember(k);
         int n = Change.Apply(p, plan, mods, Change.PutIn, Last, job.Progress); Version high = Signed.Number(memory["version"]); if (high == null || high < k.Version) memory["version"] = "" + k.Version;
         kept += Look_(s); return n;
     }
-    static string Need(string mods) { return string.Join(" and ", new[] { "ViceHook.dll", "Kerosene.asi" }.Where(f => !File.Exists(Path.Combine(mods, f))).Select(f => Path.GetFileNameWithoutExtension(f))); }  // what the mod can't do without, and can't bring
-    static string Needs(string mods) {
-        string s = Need(mods); return s == "" ? "Press Play." : "It still needs " + s + ". Get " + (s.Contains(" and ") ? "them" : "it") + " in your launcher (look for Kerosene).";
+    // What the player made in a folder that the mod used before (Looker.Bring) is copied to where the mod is now. The first ones stay where they are
+    string bring = "";
+    List<Looker.Mine> OwnThings(Status s, string mods, Pack k, HashSet<string> known) { return s.Have == null || Looker.Americas(mods) ? Looker.Bring(mods, k, known, s.Have != null) : new List<Looker.Mine>(); }
+    void BringAlong(List<Looker.Mine> own, string mods) {
+        bring = ""; if (own.Count == 0) return;
+        Tell("Your own things (builds, favorites, addons, suits) come along: " + own.Count + (own.Count == 1 ? " file." : " files.") + " They also stay where they are."); Change.Apply(p, own.Select(x => x.Item).ToList(), mods, Change.Own, Last, null);
+        List<Looker.Mine> two = own.Where(x => x.Renamed).ToList(); if (two.Count == 0) return;
+        bring = " " + string.Join(", ", two.Take(3).Select(x => Path.GetFileName(x.Was) + " is called " + x.Item.Rel.Substring(x.Item.Rel.IndexOf('\\') + 1) + " here")) + (two.Count > 3 ? " and " + (two.Count - 3) + " more have a new name" : "") + ", because there was another one of that name. Both are kept."
+            + (two.Any(x => x.Was.Equals(@"Rykers\favorites.txt", StringComparison.OrdinalIgnoreCase)) ? " The menu goes on with the favorites that were here." : "");
+        log.More("Two of one name: both are kept.", two.Select(x => "added " + Path.Combine(mods, x.Item.Rel) + ", from " + x.Item.From));
     }
+    static string Need(string mods) { return string.Join(" and ", new[] { "ViceHook.dll", "Kerosene.asi" }.Where(f => !File.Exists(Path.Combine(mods, f))).Select(f => Path.GetFileNameWithoutExtension(f))); }  // what the mod can't do without, and can't bring
+    string Needs(string mods) {
+        string s = Need(mods); return Looker.RunnerExe(mods) == null ? NoExe : s == "" ? Looker.Look(null).Dead ? Looker.DeadText : "Press Play." : "It still needs " + s + ". " + Kerosene(mods, s.Contains(" and "));
+    }
+    string Kerosene(string mods, bool both) { Status now = Looker.Look(null); return Looker.Get_(now.ByLauncher, both, now.Rdna ? Path.GetDirectoryName(Looker.RunnerExe(mods)) : null); }
     public string Install() {
         return Alone("Install", () => {
-            Pack k = Pack.Open(p.Pack, p.Key, edition); Closed(); Whole(); k = Pack.Open(p.Pack, p.Key, edition).Check(false); if (k.Trouble != null) throw new Stop(k.Trouble);
-            string mods = Mods(); Change.Repair(p, mods, job.Say); Elsewhere(mods, null);
+            Closed(); Whole(); Pack k = Looker.Here().Check(false); if (k.Trouble != null) throw new Stop(k.Trouble);
+            string mods = Mods(true); Change.Repair(p, mods, job.Say); Elsewhere(mods, null);
             Version have = Signed.Installed(mods);
             if (have != null && have > k.Version) throw new Stop("This download (" + k.Version + ") is older than the mod that is installed (" + have + "). Nothing was changed. Use the newest download.");
-            Status now = Looker.Look(null); int n = PutIn(k, mods, true); TakeOutStrays(now); Remember(mods); if (now.Strays.Count > 0) kept += " A copy of the mod in another folder is taken out. It is kept in Documents, GTA6 mod backups.";
+            Status now = Looker.Look(null); int n = PutIn(k, mods, true); TakeOutStrays(now); Remember(mods); if (now.Strays.Count > 0) kept += " A copy of the mod in another folder is taken out. It is kept in Documents, GTA6 mod backups."; Rename();
             return (n == 0 ? "Version " + k.Version + " was installed already. Nothing had to be changed." : "Rykers Mod " + k.Version + " is installed. " + Needs(mods)) + kept;
         });
     }
-    void Remember(string mods) { if (!string.Equals(mods, Change.Full(p.LarpMods), StringComparison.OrdinalIgnoreCase)) memory["mods"] = mods; }
+    // The mod is in, so from now on this app is how the game is started, and its file says so: START HERE becomes Rykers Mod. Windows lets a running program change its name.
+    // Only the very file the maker signed. A file that has the later name already is left alone, but for one: this app itself from an older version, as after a newer download was unzipped
+    // over the old folder. Else the player would go on opening the old one. Where Windows says no, the old name stays, and everything works under it as well
+    void Rename() {
+        string from = Path.Combine(p.Pack, Pack.App + ".exe"), to = Path.Combine(p.Pack, Pack.Later + ".exe"), aside = to + Change.Old;
+        try {
+            if (Change.IsCut(p, p.Pack)) return;  // Fix first puts that right
+            foreach (string f in new[] { from, to }) Files.TryRemove(f + Change.Old);  // the app from before its Update, once that has ended
+            Pack k = Pack.Open(p.Pack, p.Key, edition); if (k.Trouble != null) return; Looker.RememberApp(k); List<string> apps = k.Apps(); if (!apps.Contains(Pack.App) || apps.Contains(Pack.Later)) return;
+            bool was = File.Exists(to);
+            if (was && !Looker.OlderApp(k, to)) { log.Add(Looker.NewerApp(k, to) ? "The " + Pack.Later + " in this folder is newer than " + Pack.App + ", so I leave it." : "There is another file called " + Pack.Later + " in this folder. I leave it, and this app's file keeps its name."); return; }
+            if (was) Files.Move(to, aside);  // also while it runs
+            try { Files.Move(from, to); } catch (Exception) { if (was) Files.Move(aside, to); throw; }
+            job.Renamed = true; log.More(was ? "The older " + Pack.Later + " in this folder is replaced by the one from version " + k.Version + "." : "This app's file is called " + Pack.Later + " now, because it also starts your game.", new[] { "took out " + from, (was ? "replaced " : "added ") + to });
+            Files.TryRemove(aside);  // still open in another window: it goes the next time
+        } catch (Exception) { log.Add("This app's file keeps the name it has."); }  // whatever it was: a name is no reason to call an install that worked a failure
+    }
+    void Remember(string mods) { if (!Looker.FoundByItself(mods)) memory["mods"] = mods; }
 
     // ---- Update ----
     public Offer LookForUpdate() { return new Web(p, edition, job.Cancel.Token).Look(); }  // from what the maker signed only
     public const string NoAddress = "Updates come from the page where you got this download. Get the newest one there, unzip it, and start the app in it.";
     public string Update() {
-        Pack here = Pack.Open(p.Pack, p.Key, edition).Check(false); bool moved; string at = Looker.FindMods(out moved); Version have = Signed.Installed(at);
+        Pack here = Looker.Here().Check(false); bool moved; string at = Looker.FindMods(out moved); Version have = Signed.Installed(at);
         if (at != null && have == null && !Change.IsCut(p, at)) throw new Stop("Rykers Mod isn't installed yet. Press Install first.");
         if (p.Site == "") { if (here.Trouble == null && have != null && here.Version > have) return Install(); if (at == null) throw new Stop(5, "I can't find the mods folder. Press Find vodka.exe and show me where it is."); return NoAddress; }
         return Alone("Update", () => {
             Tell("Asking " + new Uri(p.Site).Host + " for a newer version. Nothing about you or this PC is sent."); Offer o = LookForUpdate();
-            if (o == null || have != null && o.Version <= have) { if (here.Trouble == null && have != null && here.Version > have) return null; return "You have the newest version (" + have + ")."; }
+            if (o == null || have != null && o.Version <= have) { if (here.Trouble == null && have != null && here.Version > have) return null; if (have != null) Rename(); return "You have the newest version (" + have + ")."; }
             if (have == new Version(0, 0, 0)) {  // the note of the version is damaged or was never there. An old update, signed long ago, must not pass for a new one
                 Version high = Signed.Number(memory["version"]); if (here.Trouble == null && (high == null || here.Version > high)) high = here.Version;
                 if (high != null && o.Version <= high) throw new Stop("The website has version " + o.Version + ", and you had " + high + " already, so I leave it. Nothing was changed. Press Fix to put your version right.");
             }
             if (have != null && have < o.Minimum) throw new Stop("From your version this one can't go in by itself. Get the whole download from the page where you got this one.");
-            Closed(); Whole(); string mods = Mods(); Change.Repair(p, mods, job.Say);
+            Closed(); Whole(); string mods = Mods(true); Change.Repair(p, mods, job.Say);
             foreach (string old in Directory.Exists(p.Temp) ? Directory.GetDirectories(p.Temp, "rykers-update-*") : new string[0]) Files.TryRemoveFolder(old);
             string work = Path.Combine(p.Temp, "rykers-update-" + Guid.NewGuid().ToString("N").Substring(0, 12));
             try {
@@ -145,8 +179,8 @@ sealed class Work {
                 Closed(); PutIn(k, mods, true); Remember(mods);
                 if (Signed.Installed(mods) != o.Version) throw new Stop("The new version went in, but the mods folder doesn't say so. Please tell us: Report a bug.");
                 string folder = "";
-                try { Tell("Renewing the folder this app is in."); Renew(k); } catch (Exception e) { log.Bad("The folder this app is in couldn't be renewed. " + global::Say.Why(e)); folder = " The folder you started this app from couldn't be renewed: get the whole new download before you press Fix."; }
-                return "Version " + o.Version + " is installed. " + Needs(mods) + kept + folder;
+                try { Tell("Renewing the folder this app is in."); Renew(k); } catch (Exception e) { log.Bad("The folder this app is in couldn't be renewed. " + global::Say.Why(e)); folder = here.Moved ? " But I'm not in my folder, so I couldn't renew it. " + Pack.PutBack + " And get the whole new download before you press Fix." : " The folder you started this app from couldn't be renewed: get the whole new download before you press Fix."; }
+                Rename(); return "Version " + o.Version + " is installed. " + Needs(mods) + kept + folder;
             } finally { Files.TryRemoveFolder(work); }
         }) ?? Install();
     }
@@ -154,28 +188,43 @@ sealed class Work {
         Pack old = Pack.Open(p.Pack, p.Key, edition);
         if (old.Version == null) throw new Stop("This isn't the folder of a download.");  // the exe alone on somebody's desktop: no files are strewn there
         if (!Files.CanWrite(p.Pack)) throw new Stop("It can't be written to.");
-        var plan = k.Mod.Select(f => new Item { Rel = Pack.Put + "\\" + f.Key, From = k.At(f.Key), Hash = f.Value }).Concat(k.Rest.Select(f => new Item { Rel = f.Key, From = Path.Combine(k.Root, f.Key), Hash = f.Value })).OrderBy(i => i.Rel.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();  // this app itself last
+        List<string> apps = old.Apps(); if (!apps.Contains(Pack.Later) && Looker.OlderApp(k, Path.Combine(p.Pack, Pack.Later + ".exe"))) apps.Insert(0, Pack.Later);  // also an older one of ours, that the folder's own list doesn't name any more
+        if (apps.Count == 0 || File.Exists(Path.Combine(p.Pack, Pack.App + ".exe"))) apps = apps.Union(new[] { Pack.App }).ToList();  // the app is renewed under the name it has here
+        var plan = k.Mod.Select(f => new Item { Rel = Pack.Put + "\\" + f.Key, From = k.At(f.Key), Hash = f.Value }).Concat(k.Rest.SelectMany(f => (Pack.IsApp(f.Key) ? apps.Select(a => a + ".exe") : new[] { f.Key }).Select(rel => new Item { Rel = rel, From = k.Found(f.Key), Hash = f.Value }))).OrderBy(i => i.Rel.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();  // this app itself last
         foreach (string f in new[] { @"files\pack.signed", @"files\tested.signed" }) if (File.Exists(Path.Combine(k.Root, f))) plan.Insert(0, new Item { Rel = f, From = Path.Combine(k.Root, f), Hash = Files.Hash(Path.Combine(k.Root, f)) });
         Change.Apply(p, plan, p.Pack, Change.Renewing, null, null);
     }
 
     // ---- Fix ----
     // What the mod wrote for itself while it ran, and can write again: the map drawer's log and marks, and where a map's lamps are out of sight. Only plain files with our names, never through a link
-    static void Notes(string mods) {
-        string temp = Path.GetTempPath();
+    static string Temp(string mods) {
 #if TEST
-        temp = Path.Combine(mods, "temp");  // never this PC's own
+        return Path.Combine(mods, "temp");  // never this PC's own
+#else
+        return Path.GetTempPath();
 #endif
-        var all = new List<string>(); foreach (string end in new[] { "log", "1.log", "2.log", "drawing", "start" }) foreach (string d in new[] { mods, temp }) all.Add(Path.Combine(d, "RykersMapDraw." + end));
+    }
+    // Maps rest for some starts, because the game stopped early (the map drawer's own note, "wait 5 0 0"): the player asks for them, so that note goes. It is left alone while nothing rests: it also says what ran well here.
+    // What the drawer noted of a Vodka it wasn't tested with stays too: the button in the game is for that
+    static bool Rested(string mods) {
+        var all = new[] { mods, Temp(mods) }.Select(d => Path.Combine(d, "RykersMapDraw.start")).ToList(); bool rests = false, gone = true;
+        foreach (string f in all) try { rests |= File.Exists(f) && !Files.IsLink(f) && new FileInfo(f).Length < 4096 && Regex.IsMatch(File.ReadAllText(f), @"^RykersMapDraw [\d.]+\r?\n(?:.*\n)*?wait (?:\d+ )*[1-9]"); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        if (!rests) return false;
+        foreach (string f in all) try { if (File.Exists(f) && !Files.IsLink(f)) { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } } catch (IOException) { gone = false; } catch (UnauthorizedAccessException) { gone = false; }
+        return gone;
+    }
+    static void Notes(string mods) {
+        string temp = Temp(mods);
+        var all = new List<string>(); foreach (string end in new[] { "log", "1.log", "2.log", "drawing", "start", "other.drawing", "other.start" }) foreach (string d in new[] { mods, temp }) all.Add(Path.Combine(d, "RykersMapDraw." + end));
         string lamps = Path.Combine(mods, @"Rykers\maplamps"); try { if (Directory.Exists(lamps) && !Files.IsLink(Path.Combine(mods, "Rykers")) && !Files.IsLink(lamps)) all.AddRange(Directory.GetFiles(lamps, "*.txt").Where(f => { string l = File.ReadLines(f).FirstOrDefault(); return l != null && l.StartsWith("RYKERS LAMPS "); })); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        foreach (string f in all) try { if (File.Exists(f) && !Files.IsLink(f)) File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        foreach (string f in all) try { if (File.Exists(f) && !Files.IsLink(f)) { File.SetAttributes(f, FileAttributes.Normal); File.Delete(f); } } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
     void TakeOutStrays(Status s) {
         foreach (Stray x in s.Strays) {
             log.Add("Taking out a copy of the mod in another folder: " + x.Folder); Change.Apply(p, x.Files.Select(f => new Item { Rel = f, From = "" }).ToList(), x.Folder, Change.Second, Last, null);
         }
     }
-    public sealed class Fixed { public List<string> Done = new List<string>(), Left = new List<string>(); public bool Launcher, OnlyNew; public string Need = ""; }  // OnlyNew: our files are fine, but something of others isn't tested yet
+    public sealed class Fixed { public List<string> Done = new List<string>(), Left = new List<string>(); public bool Launcher, Dead, OnlyNew; public string Need = ""; }  // OnlyNew: our files are fine, but something of others isn't tested yet
     public Fixed Fix() {
         return Alone("Fix", () => {
             var r = new Fixed(); Closed();
@@ -185,7 +234,7 @@ sealed class Work {
             else Change.Repair(p, mods, x => { });
             Elsewhere(mods, r);
             Status s = Looker.Look(null); bool canPut = s.Pack.Trouble == null && !s.Has("link") && !(s.Have != null && s.Pack.Version < s.Have);
-            bool put = canPut && (s.Broken.Count > 0 || s.Has("wrong")), any = put || s.Doubles.Count > 0 || s.Strange.Count > 0 || s.Strays.Count > 0 && s.Have != null || s.Marked.Count > 0;
+            bool put = canPut && (s.Broken.Count > 0 || s.Has("wrong")), any = put || s.Doubles.Count > 0 || s.Strange.Count > 0 || s.Strays.Count > 0 && s.Have != null || s.Marked.Count > 0 || s.Has("own");
             if (any) {
                 var plan = s.Doubles.Concat(s.Strange).Select(d => new Item { Rel = d, From = "" }).ToList();
                 if (put && s.Have != null && s.Pack.Version == s.Have) plan.AddRange(s.Broken.Select(f => new Item { Rel = f, From = s.Pack.At(f), Hash = s.Pack.Mod[f] }));
@@ -197,17 +246,21 @@ sealed class Work {
                     if (s.Strange.Count > 0) r.Done.Add((s.Strange.Count == 1 ? "A strange program file is" : s.Strange.Count + " strange program files are") + " taken out. " + (s.Strange.Count == 1 ? "It is" : "They are") + " kept in Documents, GTA6 mod backups.");
                     if (s.Doubles.Count > 0) r.Done.Add(s.Doubles.Count == 1 ? "An old copy of the mod is taken out." : s.Doubles.Count + " old copies of the mod are taken out."); if (was != "") r.Done.Add(was.Trim());
                 }
+                if (saves != null && s.Has("own")) { List<Looker.Mine> own = Looker.Left(s, Looker.KnownOf(s.Pack)); BringAlong(own, mods); if (own.Count > 0) r.Done.Add("What you made in the folder from before is here now as well: " + own.Count + (own.Count == 1 ? " file." : " files.") + bring); }
                 if (s.Strays.Count > 0 && (s.Have != null || put)) { TakeOutStrays(s); r.Done.Add("The copy of the mod in another folder is taken out. It is kept in Documents, GTA6 mod backups."); }
                 if (s.Marked.Count > 0) log.More("Taking Windows' \"downloaded\" mark off files that are, byte for byte, what the maker signed.", s.Marked.Select(f => "unmarked " + Path.Combine(mods, f)));
                 int marked = s.Marked.Count(f => Files.Unmark(Path.Combine(mods, f)));  // only files that are, byte for byte, what the maker signed
                 if (marked > 0) r.Done.Add("Windows won't block the mod's files any more.");
                 if (saves != null) { string moved = Look_(saves); if (moved != "") r.Done.Add(moved.Trim()); }
             }
+            if ((s.Have != null || put) && Rested(mods)) r.Done.Add("Maps were off because the game stopped early. They are back when you start the game.");
             Status after = Looker.Look(null);
             foreach (Problem x in after.Problems.Where(x => x.Mine).ToList()) if (edition.Fix(p, x, job)) r.Done.Add(x.Text);
             after = Looker.Look(null);
-            r.Left.AddRange(after.Problems.Select(x => x.Text)); r.Launcher = after.Has("parts"); if (r.Launcher) r.Need = Need(mods); r.OnlyNew = after.NotTested && r.Left.Count == 0;
+            r.Left.AddRange(after.Problems.Where(x => x.Id != "maps").Select(x => x.Text)); r.Dead = after.Has("missed") && after.Dead; r.Launcher = after.Has("parts") && after.ByLauncher || r.Dead; if (r.Launcher) r.Need = r.Dead ? "Kerosene" : Need(mods); r.OnlyNew = after.NotTested && r.Left.Count == 0;
+            r.Left.AddRange(after.Problems.Where(x => x.Id == "maps").Select(x => x.Text));  // said, but nothing that a second Fix could put right
             if (after.NotTested) foreach (Row w in after.Rows.Where(w => w.Mark == Mark.Care && (w.Name == Row.Runner || w.Name == Row.Loader))) r.Left.Add(w.Text + " If the mod doesn't show up, look for a newer Rykers Mod.");
+            if (after.Have != null) Rename();
             foreach (string x in r.Done) log.Good(x); foreach (string x in r.Left) log.Bad(x);
             if (r.Left.Count == 0) log.Good(r.Done.Count == 0 ? "Nothing is wrong." : "Fix is done. Nothing is wrong any more."); return r;
         });
@@ -218,7 +271,7 @@ sealed class Work {
         return Alone("Remove", () => {
             Closed(); Whole(); string mods = Mods(); Change.Repair(p, mods, job.Say); Elsewhere(mods, null);
             Status s = Looker.Look(null); HashSet<string> known = Looker.KnownOf(s.Pack);
-            var rels = new HashSet<string>(s.Pack.Mod.Keys.Concat(Change.Before(p, mods).SelectMany(c => c.Lines).Select(l => l.Rel)).Where(r => edition.MayCarry(r)), StringComparer.OrdinalIgnoreCase); rels.UnionWith(s.Doubles);
+            var rels = new HashSet<string>(s.Pack.Mod.Keys.Concat(Change.Before(p, mods).Where(c => c.What != Change.Own).SelectMany(c => c.Lines).Select(l => l.Rel)).Where(r => edition.MayCarry(r)), StringComparer.OrdinalIgnoreCase); rels.UnionWith(s.Doubles);
             string main = Path.Combine(mods, "Sandbox.asi"), note = Path.Combine(mods, @"Rykers\version.txt"); bool ours = File.Exists(main) && Looker.Ours(main, known), theirs = File.Exists(main) && !ours; if (theirs) rels.Remove("Sandbox.asi");  // anybody could have a file of that name
             if (ours || s.Have != null) rels.UnionWith(new[] { "SandboxSaves.dll", "SandboxInput.dll", "RykersOutfits.asi", "RykersMapDraw.dll", @"Rykers\version.txt" }.Concat(Looker.Gone).Concat(theirs ? new string[0] : new[] { "Sandbox.asi" }));
             // a program file goes by its name; anything else only if it is, byte for byte, one we put in: what the user made or changed stays
@@ -230,6 +283,7 @@ sealed class Work {
             TakeOutStrays(s); kept += Look_(saves);
             string tools = Path.Combine(mods, @"Rykers\mounter"); string[] below = Directory.Exists(tools) && !Files.IsLink(tools) ? Directory.GetDirectories(tools, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length).Select(d => d.Substring(mods.TrimEnd('\\').Length + 1)).ToArray() : new string[0];  // the deepest first
             foreach (string d in below.Concat(new[] { @"Rykers\mounter", @"Rykers\icons", @"Rykers\maplamps", "Rykers", "Suits" })) try { string at = Path.Combine(mods, d); if (Directory.Exists(at) && !Files.IsLink(at) && !Directory.EnumerateFileSystemEntries(at).Any()) Directory.Delete(at); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            if (s.OtherMods != null && Signed.Installed(s.OtherMods) != null && Looker.Ours(Path.Combine(s.OtherMods, "Sandbox.asi"), known)) kept += " It is still in " + s.Other + ", which I left alone. To take it out there, press Use " + s.Other + ", then Remove.";
             if (n == 0) return "Rykers Mod wasn't installed. Nothing had to be changed." + kept;
             return "Rykers Mod is removed. Your saves are untouched" + (Directory.Exists(Path.Combine(mods, "Rykers")) ? ", and what you made yourself is still in mods\\Rykers." : ".") + kept;
         });
@@ -255,11 +309,11 @@ sealed class Work {
     public const string Starting = "Your game is starting", InLauncher = "Now press Play in your launcher", Yourself = "Now start the game the way you always do";  // what Play ends with: the heading of the page after it
     public sealed class Start { public string Exe, Title, Console, Folder; public SortedDictionary<string, string> Env; public string Unsure; }
     public Start HowToStart() {  // as pack\files\play.ps1 does it. Not sure of everything: the launcher starts it
-        var s = new Start { Exe = Path.Combine(p.Release, "vodka.exe"), Folder = p.Release }; bool moved; string mods = Looker.FindMods(out moved), json = "";
-        try { json = File.ReadAllText(Path.Combine(p.Launcher, "config.json")); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        var s = new Start { Exe = Path.Combine(p.Release, "vodka.exe"), Folder = p.Release }; bool moved; string mods = Looker.FindMods(out moved), json = p.Settings;
         s.Title = Json(json, "GameExe"); if (s.Title == "") { string f = Json(json, "GameFolder"); if (f != "") s.Title = Path.Combine(f, "game_scarlett_master.exe"); }
         s.Console = Regex.IsMatch(json, "\"ConsoleMode\"\\s*:\\s*\\{[^}]*\"vodka\"\\s*:\\s*\"s\"") ? "series-s" : "series-x";
-        if (mods == null || !Files.SameFolder(mods, p.LarpMods)) { s.Unsure = "the mod is beside another vodka.exe"; return s; }
+        if (Rdna.Has(p, mods)) { s.Unsure = "this is Vodka-RDNA, and only the launcher knows how it wants to be started"; return s; }
+        if (mods == null || !Files.SameFolder(mods, p.LarpMods) && !Files.SameFolder(mods, Path.Combine(p.Release, "mods"))) { s.Unsure = "the mod is beside another vodka.exe"; return s; }
         if (!File.Exists(s.Exe)) { s.Unsure = "vodka.exe isn't where Americas Launcher puts it"; return s; }
         if (s.Title == "" || s.Title.Contains("\"") || !File.Exists(s.Title)) { s.Unsure = "I don't know where the game is"; return s; }
         s.Env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -281,10 +335,11 @@ sealed class Work {
         return Alone("Play", () => {
             if (Looker.GameRuns()) throw new Stop(3, "The game is already running.");
             bool moved; string mods = Looker.FindMods(out moved);
-            if (mods != null && Change.IsCut(p, mods)) throw new Stop("The last install didn't finish. Press Fix first, then Play.");
+            Looker.MustKnow(); if (mods != null && Change.IsCut(p, mods)) throw new Stop("The last install didn't finish. Press Fix first, then Play.");
             if (Signed.Installed(mods) == null) throw new Stop("Rykers Mod isn't installed yet. Press Install first.");
-            job.Say("Copying your saves..."); new Saves(p).Copy("before playing");
-            Start s = HowToStart();
+            if (Looker.RunnerExe(mods) == null) throw new Stop(5, NoExe);
+            Start s = HowToStart(); if (s.Unsure != null && Looker.Missed(mods)) throw new Stop(5, Looker.DeadText);
+            job.Say("Copying your saves..."); new Saves(p).Copy("before playing"); Rename();  // here too: whoever comes from 0.10.0 has the new app from its Update, still under the old name
             if (s.Unsure != null) { log.Add("The launcher has to start the game, because " + s.Unsure + "."); if (mods != null) StartWorkshop(mods, "-Game " + string.Join(",", p.Game)); return OpenLauncher() ? InLauncher : Yourself; }
             var picture = SavePlaces.Picture(p); if (picture.Count > 0) log.Add("With the picture you set in your launcher: " + string.Join(", ", picture.Select(x => x[2] + " " + x[1])) + ".");
             Tell("Starting the game."); int pid = Run(s); StartWorkshop(mods, "-Until " + pid); return Starting;
@@ -325,18 +380,39 @@ sealed class Work {
 
     // ---- The launcher that is on the PC already. Never downloaded, and no address of one is in here ----
     static bool LooksRight(string exe) { return exe != "" && exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(exe).IndexOf("launcher", StringComparison.OrdinalIgnoreCase) >= 0 && File.Exists(exe); }
+    // Which launcher belongs to this Vodka. What Americas Launcher starts is opened with that one: only it has the button for Kerosene, and its settings count. The vodka-launcher.exe that lies
+    // beside every downloaded vodka.exe would be a dead end there. A Vodka of the player's own has just that one, and Americas Launcher would start another Vodka
+    const int Any_ = 0, Americas_ = 1, Own_ = 2;
+    int Kind(string mods, string exe) { return Looker.Americas(mods) ? Americas_ : mods != null && exe != null && !Files.SameFolder(Path.GetDirectoryName(exe), p.Release) ? Own_ : Any_; }
+    static bool Fits(string exe, int kind) { string f = Path.GetFileName(exe); return kind == Any_ || (kind == Americas_ ? !f.Equals("vodka-launcher.exe", StringComparison.OrdinalIgnoreCase) : f.IndexOf("america", StringComparison.OrdinalIgnoreCase) < 0); }
+    public string NotThis(string exe) {  // why the picked file can't be the launcher
+        bool moved; string mods = Looker.FindMods(out moved); int kind = Kind(mods, Looker.RunnerExe(mods));
+        return !LooksRight(exe) || Fits(exe, kind) ? "That doesn't look like a launcher." : kind == Americas_ ? "That is Vodka's own launcher. It has no button for Kerosene. Your Vodka comes from Americas Launcher: pick AmericasLauncher.exe." : "That is Americas Launcher. It starts another Vodka than the one you picked.";
+    }
     public string FindLauncher() {
-        if (LooksRight(memory["launcher"])) return memory["launcher"];
-        bool moved; string mods = Looker.FindMods(out moved), exe = Looker.RunnerExe(mods);
-        if (exe != null) { string own = Path.Combine(Path.GetDirectoryName(exe), "vodka-launcher.exe"); if (File.Exists(own)) return own; }
+        bool moved; string mods = Looker.FindMods(out moved), exe = Looker.RunnerExe(mods); int kind = Kind(mods, exe);
+        if (kind == Own_) { string own = Path.Combine(Path.GetDirectoryName(exe), "vodka-launcher.exe"); if (File.Exists(own)) return own; }
+        return Launchers().FirstOrDefault(f => Fits(f, kind));
+    }
+    IEnumerable<string> Launchers() {  // every launcher that can be found: the one picked by hand, one that runs, and where shortcuts lead
+        if (LooksRight(memory["launcher"])) yield return memory["launcher"];
 #if !TEST
-        foreach (Process x in Process.GetProcessesByName("AmericasLauncher")) using (x) try { if (LooksRight(x.MainModule.FileName)) return x.MainModule.FileName; } catch (Win32Exception) { } catch (InvalidOperationException) { }
+        foreach (Process x in Process.GetProcessesByName("AmericasLauncher")) { string at = null; using (x) try { at = x.MainModule.FileName; } catch (Win32Exception) { } catch (InvalidOperationException) { } catch (NullReferenceException) { } if (at != null && LooksRight(at)) yield return at; }
 #endif
         foreach (string d in p.Links) {
             string[] l; try { l = Directory.Exists(d) ? Directory.GetFiles(d, "*.lnk", SearchOption.AllDirectories) : new string[0]; } catch (IOException) { continue; } catch (UnauthorizedAccessException) { continue; }
-            foreach (string f in l.Where(f => Regex.IsMatch(Path.GetFileName(f), @"(americas?|vodka).*launcher", RegexOptions.IgnoreCase))) { string to = Target(f); if (LooksRight(to)) return to; }
+            foreach (string f in l.Where(f => Regex.IsMatch(Path.GetFileName(f), @"(americas?|vodka).*launcher", RegexOptions.IgnoreCase))) { string to = Target(f); if (LooksRight(to)) yield return to; }
         }
-        return null;
+    }
+    Version AmericasVersion() {  // of the Americas Launcher on this PC. Where it is, is looked up once in a while only: reading shortcuts takes long
+#if TEST
+        string said = Path.Combine(p.Own, "..", "..", "launcher-version.txt"); if (File.Exists(said)) return Version.Parse(File.ReadAllText(said));
+#endif
+        if (p.AmericasExe == null || !File.Exists(p.AmericasExe)) {
+            p.AmericasExe = null; if (DateTime.UtcNow < p.AmericasNext) return null; p.AmericasNext = DateTime.UtcNow.AddSeconds(30);
+            p.AmericasExe = Launchers().FirstOrDefault(f => Path.GetFileName(f).IndexOf("america", StringComparison.OrdinalIgnoreCase) >= 0); if (p.AmericasExe == null) return null;
+        }
+        try { FileVersionInfo v = FileVersionInfo.GetVersionInfo(p.AmericasExe); return v.FileMajorPart + v.FileMinorPart + v.FileBuildPart == 0 ? null : new Version(v.FileMajorPart, v.FileMinorPart, v.FileBuildPart); } catch (IOException) { return null; }
     }
     static string Target(string link) {  // where a shortcut leads
         try {
@@ -351,6 +427,7 @@ static class Shell {  // opens a program or a folder. In the test app it only wr
     public static void Open(Place p, string what) {
 #if TEST
         File.AppendAllText(Path.Combine(p.Own, "..", "..", "opened.txt"), what + "\r\n");
+        if (File.Exists(Path.Combine(p.Own, "..", "..", "start.txt")) && what.EndsWith(".exe") && what.IndexOf(@"\fake\", StringComparison.OrdinalIgnoreCase) >= 0) using (Process x = Process.Start(new ProcessStartInfo(what) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(what) })) x.WaitForExit(10000);  // the tests' own stand-ins (Stand.cs)
 #else
         using (Process.Start(new ProcessStartInfo(what) { UseShellExecute = true, WorkingDirectory = what.StartsWith("https://") || Directory.Exists(what) ? "" : Path.GetDirectoryName(what) })) { }
 #endif

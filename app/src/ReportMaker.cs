@@ -17,11 +17,13 @@ namespace RykersReport {
 
 public sealed class Where {  // where things are on this PC, and what the app knows already. What is null is looked up in the logs, or left out
     public string Mods, Larp, Launcher, Desktop, Edition = "public";
+    public string[] Data;                   // more folders where the runner keeps its data, and so its crash logs
     public string Mod, Hook, Menu, Runner;  // versions
+    public string Called = "Vodka";  // or Vodka-RDNA
     public string[] AppErrors;              // the app's own last lines that didn't work, such as a failed install
     public static Where Real(string mods) {  // Launcher stays empty: the app knows its folder and says it, and the script goes without that log
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), larp = Path.Combine(local, "larp");
-        return new Where { Larp = larp, Mods = string.IsNullOrEmpty(mods) ? Path.Combine(larp, "mods") : mods, Desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) };
+        return new Where { Larp = larp, Data = new[] { Path.Combine(local, @"vodka\data") }, Mods = string.IsNullOrEmpty(mods) ? Path.Combine(larp, "mods") : mods, Desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) };
     }
 }
 
@@ -230,7 +232,7 @@ public sealed class Facts {
         Machine m = Machine.Read(); Gpu = Clean.Public(m.Gpu);
         Func<string, string> or = s => s == "" ? "not known" : s;
         About.Add("Rykers Mod " + or(Mod) + ", " + (at.Edition ?? "public") + " edition");
-        About.Add("ViceHook " + or(Hook) + ", Kerosene " + or(Menu) + ", Vodka " + or(Runner)); About.Add(Clean.Public(m.Windows));
+        About.Add("ViceHook " + or(Hook) + ", Kerosene " + or(Menu) + ", " + at.Called + " " + or(Runner)); About.Add(Clean.Public(m.Windows));
         About.Add("Graphics: " + or(Gpu)); About.Add("Memory: " + or(m.Memory));
         // Addons that are on: what the mod said when it read them the last time
         List<string> on = new List<string>(), read = null;
@@ -268,10 +270,12 @@ public sealed class Facts {
         Errors.AddRange(newest(vice, false, MostErrors - Errors.Count));
     }
     static readonly Regex Fault = new Regex(@"unix time (\d{9,11})|unhandled exception (0x[0-9a-fA-F]{1,16})(?: at ([\w.-]{1,64})\+(0x[0-9a-fA-F]{1,16}))?");
+    // The runner's folders of a game, in every place where it may keep its data: larp\data, and beside the Vodka that Americas Launcher downloads
+    static IEnumerable<string> DataOf(Where at) { return new[] { In(at.Larp, "data") }.Concat(at.Data ?? new string[0]).Where(d => !string.IsNullOrEmpty(d)).Select(d => d.TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).SelectMany(d => Dirs(d)); }
     void ReadCrash() {  // only the number and the place in the program; never a line as it is
         DateTime? note = CrashAt(At); if (note == null || note < DateTime.Now.AddDays(-7)) return;
         string what = "", when = ""; DateTime newest = DateTime.MinValue;
-        foreach (string d in Dirs(In(At.Larp, "data"))) {
+        foreach (string d in DataOf(At)) {
             string f = Path.Combine(d, "crashes.log"); if (!File.Exists(f) || File.GetLastWriteTime(f) < newest) continue; string unix = "";
             foreach (Match m in Fault.Matches(Tail(f, 256 << 10))) {
                 if (m.Groups[1].Success) { unix = m.Groups[1].Value; continue; }
@@ -283,7 +287,7 @@ public sealed class Facts {
     }
     public static DateTime? CrashAt(Where at) {  // when the game last wrote down a crash; for the app's "Report a bug" after one. Quick: only looks at dates
         DateTime? last = null;
-        foreach (string d in Dirs(In(at.Larp, "data"))) foreach (string f in Files(d, "crashes.log").Concat(Files(Path.Combine(d, "temp"), "*.crash.log"))) try { DateTime t = File.GetLastWriteTime(f); if (last == null || t > last) last = t; } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        foreach (string d in DataOf(at)) foreach (string f in Files(d, "crashes.log").Concat(Files(Path.Combine(d, "temp"), "*.crash.log"))) try { DateTime t = File.GetLastWriteTime(f); if (last == null || t > last) last = t; } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return last;
     }
 
@@ -305,7 +309,7 @@ public sealed class Facts {
     public string FullLog(string report) {  // report: as it stands in the window, so that a line the player deleted there isn't in the file either
         var b = new StringBuilder("RYKERS MOD LOG, cleaned. Whoever gets this file can read all of it. On GitHub that is everyone.\n\n" + report + "\n"); var l = new List<KeyValuePair<string, string>>();
         foreach (string f in Files(At.Mods, "*.log").Where(x => Regex.IsMatch(Path.GetFileName(x), @"^(ViceHook|ViceConsole|Sandbox(Saves|Input)?|Fursuit|Kerosene)\.log$", RegexOptions.IgnoreCase)).OrderBy(x => x)) l.Add(new KeyValuePair<string, string>(Path.GetFileName(f), Tail(f, Path.GetFileName(f).Equals("ViceHook.log", StringComparison.OrdinalIgnoreCase) ? 700 << 10 : 100 << 10)));
-        foreach (string d in Dirs(In(At.Larp, "data"))) l.Add(new KeyValuePair<string, string>("crashes.log of the game", Tail(Path.Combine(d, "crashes.log"), 40 << 10)));
+        foreach (string d in DataOf(At)) l.Add(new KeyValuePair<string, string>("crashes.log of the game", Tail(Path.Combine(d, "crashes.log"), 40 << 10)));
         l.Add(new KeyValuePair<string, string>("game.log of the launcher", Tail(In(At.Launcher, @"logs\game.log"), 200 << 10)));
         string raw = string.Join("\n", l.Where(x => x.Value.Trim() != "").Select(x => "\n==== " + x.Key + " ====\n" + x.Value.TrimEnd()));  // together, so that a name one log gives away is known in all of them
         return b.Append(Clean.Log(raw)).Append("\n").ToString();

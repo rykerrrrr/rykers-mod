@@ -7,7 +7,7 @@ It is a mod that runs inside GTA VI on PC.
 No. The mod is for PC only, and the game has to run on your PC already.
 
 **What do I need?**
-GTA VI build 1.0.2.1 with Vodka (tested with 0.8.1), and Kerosene 0.11.0 or newer, which brings ViceHook. You can get Kerosene from inside Americas Launcher.
+GTA VI build 1.0.2.1 with Vodka (tested with 0.8.1), and Kerosene 0.11.0 or newer, which brings ViceHook. How to get Kerosene is step 1 of [Install](../README.md#install).
 The app tells you what is missing.
 
 **Where do I get the game or Vodka?**
@@ -31,7 +31,8 @@ Sven Co-op are early. Nothing else to install. Q, tab Maps, pick one.
 No. They are made on your PC out of your own games. We don't share any.
 
 **A map isn't shown.**
-Turn on DLSS, FSR or XeSS in the game's graphics settings. Maps need Vodka 0.8.1. If the menu says "Maps can't be shown right now", open the Rykers Mod app
+Turn on DLSS, FSR or XeSS in the game's graphics settings. Maps are tested with Vodka 0.8.1, and Vodka-RDNA was tried on an NVIDIA card. With another Vodka the first map takes longer, and
+maps may stay off. If the menu says "Maps can't be shown right now", open the Rykers Mod app
 and press Fix.
 
 **Black bars left and right on a wide screen?**
@@ -47,7 +48,7 @@ They are new: they stand or sit where the map has them, and turn to you when you
 Some only come when you get further into the map.
 
 **Some things in the menu have a symbol, not a picture.**
-Some menu pictures may be missing or not load in this first version, most likely those of props from your other games. The prop itself still works.
+Some menu pictures may be missing or not load, most likely those of props from your other games. The prop itself still works.
 
 **Can it break my saves?**
 Install copies them first, and in sandbox the game saves into a copy. Still, keep the copies in Documents\GTA6 save backups.
@@ -61,12 +62,23 @@ Open the app. It looks for one each time, and then the big button says Update. I
 **It worked, then the game or Vodka was updated. Now it's gone.**
 Open the app and press Fix. If the mod says it doesn't know your version, it stays off until there is a new Rykers Mod.
 
+**The app says that ViceHook and Kerosene are missing, but I installed them.**
+Then they are in a folder your game doesn't read.
+- *Americas Launcher:* open **Mods**, **Kerosene**, press **Install** and pick **Vodka**. It goes to the right place.
+- *Vodka's own launcher:* press **Find vodka.exe** in our app and pick the one you play with. Still missing? Start Kerosene's **install.bat** again, press **2** and drag that vodka.exe onto its window.
+
+**I got a newer Americas Launcher and the mod is gone.**
+The launcher uses another folder now. Install Kerosene in it again, open our app and press the big button, **Fix** or **Install**. What you built comes along. If there are two things of one name, you keep both: the older one gets a number.
+
+**The app says: Press Play here, not in Americas Launcher.**
+Your Kerosene is in an old folder that newer launchers don't look in. Play in our app works. To make both work, install Kerosene in the launcher (step 1), then press **Fix** in our app.
+
 **Windows shows a warning.**
-The app is new and isn't signed with a paid certificate. Click More info, then Run anyway, but only if you got it from our page. No such button? Don't switch
-your protection off. Tell us.
+The app is new and isn't signed with a paid certificate. A blue window: click More info, then Run anyway. A small window with only Run and Cancel: click Run.
+Do this only if you got it from our page. No such button? Don't switch your protection off. Tell us.
 
 **Does it work on AMD?**
-We don't know yet. We test on NVIDIA, and Vodka calls its AMD support experimental. Please tell us how it goes.
+We don't know yet. We only have NVIDIA cards, and Vodka calls its AMD support experimental. Maps on Vodka-RDNA ran well for us, on an NVIDIA card. Do you have an AMD card? Please tell us how it goes, also if all is well.
 
 **Was AI used?**
 Yes, AI tools helped write the code and the texts.

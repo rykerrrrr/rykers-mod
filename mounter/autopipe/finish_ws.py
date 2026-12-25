@@ -255,8 +255,7 @@ stats["vodka_gpu"] = {"vertex_mb": round(V * 32 / 2**20, 1), "index_mb": round(T
                       "textures": len(used_hash), "draws_submeshes": stats["draw_primitives_world"] + stats["draw_primitives_props"],
                       "largest_texture": max(("%dx%d" % (uniq[h]["w"], uniq[h]["h"]) for h in used_hash),
                                              key=lambda s: int(s.split("x")[0]) * int(s.split("x")[1]), default=None)}
-lim = {"file_bytes": 512 << 20, "vertices": 4_000_000, "indices": 12_000_000, "textures": 1024, "texture_side": 4096,
-       "texture_bytes": 1 << 30}
+from drawlimits import LIM as lim   # the drawer's own; here only the colours are there yet: the finished file is counted in the last step (vcheck.py)
 stats["vodka_limits"] = {
     "file_ok": os.path.getsize(full) <= lim["file_bytes"], "vertices_ok": V <= lim["vertices"],
     "indices_ok": Tn * 3 <= lim["indices"], "textures_ok": len(used_hash) <= lim["textures"],

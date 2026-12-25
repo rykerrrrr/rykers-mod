@@ -16,10 +16,9 @@ try {
     if (Test-GameRuns) { throw 'The game is running. Save, close it, then start INSTALL again.' }
     if ($Mods) { $Mods = Get-ModsFolder $Mods }  # vodka.exe was dragged onto INSTALL: it looks for mods beside itself
     if (-not $Mods) {
-        if (-not (Test-Path -LiteralPath $Larp)) { throw "I can't find Vodka's folder ($Larp). Start the game once with Vodka, close it and try again. Or drag your mods folder onto INSTALL." }
-        $Mods = Join-Path $Larp 'mods'
-        if (-not $Launcher) { $Launcher = Join-Path $env:LOCALAPPDATA 'AmericasLauncher' }
-        if (-not (Test-Path -LiteralPath $Mods) -and -not (Test-Path -LiteralPath $Launcher)) { throw "I can't find your mods folder. Vodka may look for mods beside itself: find your vodka.exe and drag it onto 1 INSTALL Rykers Mod." }
+        $Mods = Get-UsualMods
+        if (-not $Mods -and -not (Test-Path -LiteralPath $Larp)) { throw "I can't find Vodka's folder ($Larp). Start the game once with Vodka, close it and try again. Or find your vodka.exe and drag it onto 1 INSTALL Rykers Mod." }
+        if (-not $Mods) { throw "I can't find your mods folder. Vodka looks for mods beside itself: find your vodka.exe and drag it onto 1 INSTALL Rykers Mod. Nothing was changed.`nRykers Mod also needs Kerosene there.`n$KeroseneWhere" }
     }
     $null = Assert-Kerosene $Mods -Yes:$AnyKerosene  # before anything is copied or changed
     $kept = Join-Path $Docs 'GTA6 mod backups'

@@ -19,12 +19,13 @@ mod drawbridge;
 mod gpu;
 mod guard;
 mod meshdraw;
+mod other;
 mod start;
 mod title;
 mod watch;
 
 use std::ffi::c_void;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Foundation::HMODULE;
@@ -34,6 +35,7 @@ use windows::core::{PCSTR, PCWSTR, s};
 unsafe extern "C" {
     fn hook_start(create: *mut c_void, check: i32, no_restore: i32);
     fn hook_dead();
+    fn hook_careful();
     fn hook_trip(at: i32);
     fn box_modules(ours: *mut c_void);
     fn box_watch();
@@ -46,10 +48,14 @@ unsafe extern "C" {
 }
 
 /// What a player can do about it, for the tab Maps ([`RykersMapDrawNeeds`]): 0 nothing known, 1 switch the game's
-/// upscaler on, 2 start the game again.
+/// upscaler on, 2 start the game again, 3 nothing: this Vodka doesn't fit (an update of this file may), 4 the game stopped
+/// with maps on this Vodka: off until an update (on the tested one: for some starts), or until
+/// [`RykersMapDrawTryAgain`]. For 3 and 4, and for some of 2: [`RykersMapDrawTell`].
 pub(crate) static NEEDS: AtomicU32 = AtomicU32::new(0);
 pub(crate) const NEEDS_UPSCALER: u32 = 1;
 pub(crate) const NEEDS_RESTART: u32 = 2;
+pub(crate) const NEEDS_UPDATE: u32 = 3;
+pub(crate) const NEEDS_ASKING: u32 = 4;
 
 /// Why nothing is drawn for the rest of the run, once known.
 static OFF: OnceLock<String> = OnceLock::new();
@@ -62,6 +68,56 @@ pub(crate) fn off(why: &str) {
     }
     // SAFETY: sets a flag.
     unsafe { hook_dead() };
+    tell_state();
+}
+
+/// For the install app, which reads the log while the game is closed: how it stands with maps, one line each time that
+/// changes; the last one counts. Its form is agreed with the app ("STATE on ...", "STATE off why=...").
+pub(crate) fn tell_state() {
+    static SAID: Mutex<(String, u32)> = Mutex::new((String::new(), 0));
+    let Some(what) = state() else { return };
+    let Ok(mut said) = SAID.try_lock() else { return };
+    // A player who switches the upscaler on and off all evening must not fill the log.
+    // A menu over the whole screen has no upscaler call either, and many games are closed from one.
+    let menu = said.0.starts_with("on ") && what.starts_with("off why=upscaler");
+    if said.0 != what && !menu && said.1 < 200 {
+        say!("STATE {what}");
+        *said = (what, said.1 + 1);
+    }
+}
+
+fn state() -> Option<String> {
+    let c = config::get();
+    let by_hand = c.mode != config::Mode::Draw || switched_off();
+    let needs = RykersMapDrawNeeds();
+    let why = match needs {
+        NEEDS_UPDATE => "vodka",
+        NEEDS_ASKING if other::careful() => "stopped",
+        NEEDS_ASKING => "early",
+        NEEDS_UPSCALER => "upscaler",
+        NEEDS_RESTART => "again",
+        _ if by_hand => "ini",
+        _ if is_off() || !config::drawing() => "other",
+        _ if OPEN.load(Relaxed) && draw::ready() => "",
+        _ => return None,
+    };
+    let version = other::version();
+    Some(if why.is_empty() { format!("on vodka={version} untested={}", RykersMapDrawUntested()) } else { format!("off why={why} vodka={version}") })
+}
+
+/// What was never tried in the real game: 1 this Vodka, 2 a card of AMD's (3 both); 0 none of it, or not known yet.
+#[unsafe(no_mangle)]
+pub extern "C" fn RykersMapDrawUntested() -> u32 {
+    u32::from(other::careful()) | u32::from(cardmem::amd()) << 1
+}
+
+/// Off because of the Vodka that runs, as far as this is one that wasn't tested. (Another program in the way, or another
+/// build of the game, is not its fault: those go to [`off`].)
+pub(crate) fn off_unfit(why: &str) {
+    if other::careful() {
+        let _ = NEEDS.compare_exchange(0, NEEDS_UPDATE, Relaxed, Relaxed);
+    }
+    off(why);
 }
 
 pub(crate) fn is_off() -> bool {
@@ -95,6 +151,10 @@ pub extern "C" fn RykersMapDrawWhy(out: *mut u8, room: u32) -> u32 {
         None if config::get().mode != config::Mode::Draw => "switched off in RykersMapDraw.ini",
         None => "",
     };
+    give(text, out, room)
+}
+
+fn give(text: &str, out: *mut u8, room: u32) -> u32 {
     let n = text.len().min((room as usize).saturating_sub(1));
     if !out.is_null() && room > 0 {
         // SAFETY: the caller gives `room` bytes.
@@ -106,6 +166,20 @@ pub extern "C" fn RykersMapDrawWhy(out: *mut u8, room: u32) -> u32 {
     n as u32
 }
 
+/// One plain sentence for the player: maps stay off because of the Vodka that runs, or rest on the tested one because the
+/// game stopped early; else empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn RykersMapDrawTell(out: *mut u8, room: u32) -> u32 {
+    let needs = RykersMapDrawNeeds();
+    give(if !other::careful() && matches!(needs, NEEDS_RESTART | NEEDS_ASKING) { start::tell() } else if needs >= NEEDS_UPDATE { other::TELL } else { "" }, out, room)
+}
+
+/// The player asks for maps once more where they were switched off (needs 4). 1: they come at the next start.
+#[unsafe(no_mangle)]
+pub extern "C" fn RykersMapDrawTryAgain() -> u32 {
+    std::panic::catch_unwind(|| if other::careful() { other::again() } else { start::again() }).map_or(0, u32::from)
+}
+
 pub(crate) const UPSCALER_OFF: &str = "the game doesn't call its upscaler: maps need DLSS, FSR or XeSS switched on in the game's graphics settings";
 
 /// What would bring the maps back: 0 nothing the player can do here (or all is well), 1 DLSS, FSR or XeSS switched on in
@@ -114,6 +188,9 @@ pub(crate) const UPSCALER_OFF: &str = "the game doesn't call its upscaler: maps 
 pub extern "C" fn RykersMapDrawNeeds() -> u32 {
     if !is_off() && OPEN.load(Relaxed) && config::get().mode == config::Mode::Draw && draw::upscaler_off() {
         return NEEDS_UPSCALER;
+    }
+    if !is_off() && !OPEN.load(Relaxed) && other::stuck() {
+        return NEEDS_UPDATE;
     }
     if is_off() || !config::drawing() { NEEDS.load(Relaxed) } else { 0 }
 }
@@ -210,9 +287,10 @@ pub(crate) fn swap(slot: *mut usize, new: usize) -> Option<usize> {
 /// Vodka's version, as its file has it: the text just before its build marks. Only 0.8.1 was read and tested.
 pub(crate) const VODKA: &str = "0.8.1";
 
-fn vodka_version(image: &Image) -> Option<String> {
+/// The read-only data of a mapped image.
+pub(crate) fn sections(image: &Image) -> Vec<&'static [u8]> {
     // SAFETY: the program's own mapped image; sections are read one by one so that no hole is touched.
-    let sections: Vec<&[u8]> = unsafe {
+    unsafe {
         let nt = image.base.add(image.base.add(0x3C).cast::<u32>().read() as usize);
         let n = nt.add(6).cast::<u16>().read() as usize;
         let first = nt.add(24 + nt.add(20).cast::<u16>().read() as usize);
@@ -221,8 +299,11 @@ fn vodka_version(image: &Image) -> Option<String> {
             .filter(|s| s.add(36).cast::<u32>().read() & 0x4000_0000 != 0 && s.add(36).cast::<u32>().read() & 0x2000_0000 == 0)
             .map(|s| std::slice::from_raw_parts(image.base.add(s.add(12).cast::<u32>().read() as usize), s.add(8).cast::<u32>().read() as usize))
             .collect()
-    };
-    for data in sections {
+    }
+}
+
+pub(crate) fn vodka_version(image: &Image) -> Option<String> {
+    for data in sections(image) {
         for mark in [&b"VODKA-CPU:"[..], b"VODKA-BUILD-ID:"] {
             let mut from = 0;
             while let Some(i) = data[from..].windows(mark.len()).position(|w| w == mark).map(|i| i + from) {
@@ -252,52 +333,77 @@ fn vodka_version(image: &Image) -> Option<String> {
     None
 }
 
+/// By the player, in the launcher's settings.
+fn switched_off() -> bool {
+    ["LARP_MESHDRAW", "LARP_DRAW_BRIDGE"].iter().any(|name| std::env::var(name).is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Where this Vodka lies and keeps its things: its launcher gives a fork folders with the fork's name.
+fn places() -> String {
+    let mut all = std::env::current_exe().map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned());
+    for name in ["LARP_DATA_DIR", "LARP_MODS_DIR"] {
+        all += "|";
+        all += &std::env::var_os(name).map_or_else(String::new, |v| v.to_string_lossy().into_owned());
+    }
+    all
+}
+
 fn start() {
     if !start::alone() {
         // The log and the note of the start belong to the game that runs.
         off("a game that runs already has this file");
         return;
     }
-    let ours_last = log::open();
+    let last = log::open();
     let c = config::get();
     say!("Rykers Map Draw {} starts, mode {:?}. Times are of this PC's clock; no names, saves or codes are in this file", env!("CARGO_PKG_VERSION"), c.mode);
-    if c.mode == config::Mode::Off {
-        off("switched off in RykersMapDraw.ini");
-        return;
-    }
-    let off_by = |name: &str| std::env::var(name).is_ok_and(|v| v.trim() == "0");
-    if off_by("LARP_MESHDRAW") || off_by("LARP_DRAW_BRIDGE") {
-        off("switched off by LARP_MESHDRAW or LARP_DRAW_BRIDGE");
-        return;
-    }
     let base = exe();
     if base.is_null() {
         return;
     }
     // SAFETY: the program's own image.
     let image = unsafe { Image::at(base) };
+    let (tested, vodka) = other::identify(&image, &places());
+    // Before any reason to stop: a bad end of the last run is written down in any case.
+    let may = other::look(tested, &vodka, &last);
+    if c.mode == config::Mode::Off {
+        off("switched off in RykersMapDraw.ini");
+        return;
+    }
+    if switched_off() {
+        off("switched off by LARP_MESHDRAW or LARP_DRAW_BRIDGE");
+        return;
+    }
     // Our changed Vodka draws maps itself: two drawers would fight.
     // SAFETY: looks a name up.
     if unsafe { [s!("VodkaRykersMapDrawing"), s!("VodkaDrawBridgeV1")].iter().any(|n: &PCSTR| GetProcAddress(HMODULE(base.cast()), *n).is_some()) } {
         off("this Vodka draws maps by itself");
         return;
     }
-    match vodka_version(&image) {
-        Some(v) if v == VODKA => say!("Vodka {v}: the one this was made for"),
-        v if c.any_vodka => say!("Vodka {}: not the {VODKA} this was made for; it goes on because any_vodka is on", v.as_deref().unwrap_or("of no known version")),
-        v => {
-            off(&format!("this is Vodka {}, and only {VODKA} was tested", v.as_deref().unwrap_or("of no known version")));
-            return;
-        }
+    if tested {
+        say!("{vodka}: the one this was made for");
+    } else if !c.any_vodka {
+        return off_unfit(&format!("this is {vodka}, only {VODKA} was tested, and any_vodka is off in RykersMapDraw.ini"));
+    } else if let Err(why) = may {
+        say!("this is {vodka}");
+        return off_unfit(why);
+    } else {
+        say!("{vodka}{} {VODKA} was tested (it is made for Direct3D {})", other::MARK, sdk(base));
     }
     let Some(slot) = image.import("d3d12.dll", "D3D12CreateDevice", 101) else {
-        off("vodka.exe doesn't take D3D12CreateDevice by name");
+        off_unfit("vodka.exe doesn't take D3D12CreateDevice by name");
         return;
     };
     // Nothing was touched up to here. How did the last start end?
-    let mut level = match start::look(ours_last) {
-        Ok(l) => l,
-        Err(why) => return off(why),
+    let mut level = if other::careful() {
+        // SAFETY: sets a flag, before anything is hooked.
+        unsafe { hook_careful() };
+        3
+    } else {
+        match start::look(last.ours && last.other.is_none()) {
+            Ok(l) => l,
+            Err(why) => return off(why),
+        }
     };
     if c.mode == config::Mode::Draw
         && level > 0
@@ -332,6 +438,7 @@ fn start() {
         return watch::run();
     }
     let test = |name: &str| i32::from(std::env::var_os(name).is_some());
+    start::SLOW_END.store(std::env::var("RYKERS_MAPDRAW_SLOW_END").ok().and_then(|t| t.parse().ok()).unwrap_or(0), Relaxed);
     // The test program is over before the seconds of proof are.
     draw::GOOD.store(test("RYKERS_MAPDRAW_FAST") != 0, Relaxed);
     // SAFETY: the slot holds the import's address already (the program runs); written before the swap so the hook can use it.
@@ -343,6 +450,12 @@ fn start() {
         }
     }
     watch::run();
+}
+
+/// The version of Direct3D this Vodka asks for, for the log; 0: none.
+fn sdk(base: *mut u8) -> u32 {
+    // SAFETY: looks a name up; the address is that of a number in the mapped image.
+    unsafe { GetProcAddress(HMODULE(base.cast()), s!("D3D12SDKVersion")).map_or(0, |p| (p as *const u32).read_unaligned()) }
 }
 
 static STARTED: AtomicU32 = AtomicU32::new(0);
@@ -388,7 +501,20 @@ mod tests {
             let t = std::time::Instant::now();
             assert_eq!(vodka_version(&i).as_deref(), Some(VODKA));
             println!("version found in {:?}", t.elapsed());
+            let t = std::time::Instant::now();
+            assert_eq!(other::identify(&i, "C:\\x\\vodka\\target\\release\\vodka.exe"), (true, format!("Vodka {VODKA}")));
+            println!("name and version found in {:?}", t.elapsed());
+            assert_eq!(other::identify(&i, "C:\\x\\vodka-rdna\\vodka.exe"), (false, format!("Vodka-RDNA {VODKA}")));
             assert!(i.import("d3d12.dll", "D3D12CreateDevice", 101).is_some());
+        }
+        // A Vodka-RDNA as its launcher builds it: it holds no version of its own, but its name.
+        if let Ok(p) = std::env::var("RYKERS_RDNA") {
+            let i = mapped(&p);
+            let (tested, name) = other::identify(&i, "C:\\x\\vodka.exe");
+            println!("that one is {name}");
+            assert!(!tested && name.starts_with("Vodka-RDNA "));
+            assert!(i.import("d3d12.dll", "D3D12CreateDevice", 101).is_some());
+            assert!(["TerminateProcess", "ExitProcess"].iter().all(|n| i.import("kernel32.dll", n, 0).is_some()));
         }
         if let Ok(p) = std::env::var("RYKERS_OURS") {
             println!("ours says {:?}", vodka_version(&mapped(&p)));

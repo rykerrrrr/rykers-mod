@@ -15,7 +15,7 @@ sealed class Item { public string Rel, From, Hash; }  // From empty: take it out
 
 sealed class Change {
     public const string New = ".rykers-new", Old = ".rykers-old";
-    public const string PutIn = "before Rykers Mod", PutBack = "before putting back", Fixing = "before a fix", Second = "before taking out a second copy", TakingOut = "before taking Rykers Mod out", Renewing = "before renewing the folder of the mod";
+    public const string PutIn = "before Rykers Mod", PutBack = "before putting back", Fixing = "before a fix", Second = "before taking out a second copy", TakingOut = "before taking Rykers Mod out", Own = "before bringing your own things along", Renewing = "before renewing the folder of the mod";
     public sealed class Line { public string Now, Was, Rel; }
     public const string Beside = "rykers-unfinished.txt";
     public string Folder, Mods = "", What = "", State = ""; public List<Line> Lines = new List<Line>();
@@ -86,7 +86,7 @@ sealed class Change {
             if (c.State != "going") continue;
             if (c.Lines.Any(f => MapMaker.In(f.Rel))) MapMaker.Stop(p, c.Mods);
             p.Log.Add("The last time was cut off halfway. Putting back what was there before."); c.Undo(); say("The last time was cut off halfway. That is put right now."); p.Log.Good("That is put right.", c.Lines.Select(f => "as before " + Path.Combine(c.Mods, f.Rel)));
-            if (c.What != PutBack && c.What != Fixing && c.What != Second) right = true;
+            if (c.What != PutBack && c.What != Fixing && c.What != Second && c.What != Own) right = true;
         }
         if (Local(mods) == null) { Files.TryRemove(Path.Combine(mods, Beside)); Files.TryRemove(Path.Combine(mods, Beside + ".new")); }
         foreach (Change c in all) foreach (Line f in c.Lines) {  // only tidying: what can't be deleted now may stay until the next time
@@ -100,7 +100,7 @@ sealed class Change {
     // Folders where only our own set-aside files were left behind: harmless, and tidied by the next Install, Fix or Remove
     public static List<string> Untidy(Place p) { return All(p).Where(c => c.State == "in" && Directory.Exists(c.Mods) && (File.Exists(Path.Combine(c.Mods, Beside)) || c.Lines.Any(l => File.Exists(Path.Combine(c.Mods, l.Rel) + Old)))).Select(c => Full(c.Mods)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
     // Every folder where something was cut off, also one that isn't the mods folder now: where a second copy lay, or the runner that was used before
-    public static List<string> Cut(Place p) { return All(p).Where(c => c.State == "going" && Directory.Exists(c.Mods)).Select(c => Full(c.Mods)).Concat(new[] { Full(Path.Combine(p.Release, "mods")) }.Where(d => Local(d) != null)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+    public static List<string> Cut(Place p) { return All(p).Where(c => c.State == "going" && Directory.Exists(c.Mods)).Select(c => Full(c.Mods)).Concat(new[] { Full(Path.Combine(p.Release, "mods")), Full(Path.Combine(p.OldBuild, "mods")) }.Where(d => Local(d) != null)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
 
     // What a plan would do, before anything is done: files added, replaced, taken out
     public static int[] Count(IEnumerable<Item> plan, string mods) {
@@ -184,7 +184,7 @@ sealed class Change {
 
     // What Go back would undo: everything down to the last time a version went in or out, in one go, else it would be a mixture. Fixes in between belong to that version
     public static List<Change> BackTo(Place p, string mods) {
-        var all = Before(p, mods).Where(c => c.State == "in" && c.What != PutBack && c.What != Renewing).ToList(); int k = all.FindIndex(c => c.What != Fixing && c.What != Second);
+        var all = Before(p, mods).Where(c => c.State == "in" && c.What != PutBack && c.What != Renewing && c.What != Own).ToList(); int k = all.FindIndex(c => c.What != Fixing && c.What != Second);
         if (k < 0) return null;
         Line code = Code(all[k]);
         if (code != null && code.Was == Files.None) return null;  // the mod wasn't there before that: this would be Remove
@@ -219,10 +219,17 @@ static class MapMaker {
     static List<Process> Running(string mods) {
         var l = new List<Process>(); string at = Path.Combine(mods, Looker.PythonAt.TrimEnd('\\'));
         foreach (Process x in Process.GetProcessesByName("python")) {
-            bool ours = false; try { ours = Files.SameFolder(Path.GetDirectoryName(x.MainModule.FileName), at); } catch (System.ComponentModel.Win32Exception) { } catch (InvalidOperationException) { } catch (IOException) { } catch (UnauthorizedAccessException) { }  // somebody else's, or it has just ended
-            if (ours) l.Add(x); else x.Dispose();
+            if (Ours(x, at)) l.Add(x); else x.Dispose();
         }
         return l;
+    }
+    internal static Func<Process, string> FileOf = x => x.MainModule.FileName;  // the tests put another here
+    static bool Ours(Process x, string at) {
+        for (int i = 0; ; ++i) {
+            try { return Files.SameFolder(Path.GetDirectoryName(FileOf(x)), at); }
+            catch (System.ComponentModel.Win32Exception) { return false; } catch (InvalidOperationException) { return false; } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }  // somebody else's, or it has just ended
+            catch (NullReferenceException) { if (i >= 5) return false; System.Threading.Thread.Sleep(100); }  // it starts or ends right now: Windows names no file of it yet, and .NET stumbles over that
+        }
     }
     public static void Stop(Place p, string mods) {
         bool said = false;

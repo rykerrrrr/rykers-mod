@@ -43,11 +43,12 @@ static class Signed {
 // The runner, ViceHook and Kerosene versions this mod was tried with. A later list has a higher number; an older one is never taken again
 sealed class Tested {
     public const string Kind = "tested list", First = "rykers-mod-tested 1";
-    public int Serial = -1; public List<string> Runners = new List<string>(); public Dictionary<string, string> ViceHook = new Dictionary<string, string>(), Kerosene = new Dictionary<string, string>();
+    public int Serial = -1; public List<string> Runners = new List<string>(), Rdna = new List<string>(), Maps = new List<string>(), MapsRdna = new List<string>();  // Rdna: versions of Vodka-RDNA, which counts by itself. Maps: with which of them maps were seen, "*" when the map drawer tries every one
+    public Dictionary<string, string> ViceHook = new Dictionary<string, string>(), Kerosene = new Dictionary<string, string>();
     static Tested Read(byte[] b, string key) {
         string[] l = Signed.Read(b, Kind, key); int n;
         if (l == null || l[0] != First || !int.TryParse(Signed.Value(l, "serial"), out n)) return null;
-        var t = new Tested { Serial = n, Runners = Signed.Values(l, "runner").ToList() };
+        var t = new Tested { Serial = n, Runners = Signed.Values(l, "runner").ToList(), Rdna = Signed.Values(l, "rdna").ToList(), Maps = Signed.Values(l, "maps").ToList(), MapsRdna = Signed.Values(l, "mapsrdna").ToList() }; if (t.Maps.Count == 0) t.Maps = t.Runners;  // a list from before had no such line
         foreach (string x in Signed.Values(l, "vicehook")) t.ViceHook[x.Split(' ')[0]] = x.Substring(x.IndexOf(' ') + 1);
         foreach (string x in Signed.Values(l, "kerosene")) t.Kerosene[x.Split(' ')[0]] = x.Substring(x.IndexOf(' ') + 1);
         return t;
@@ -67,6 +68,10 @@ sealed class Tested {
 sealed class Pack {
     public const string Kind = "pack list", First = "rykers-mod-pack 1", PutName = "PUT THESE IN YOUR MODS FOLDER", Put = @"files\" + PutName,
         App = "START HERE - Install Rykers Mod";  // the one thing in the unzipped folder that says START HERE. Everything else is in files\, so a new player has nothing to choose
+    public const string Later = "Rykers Mod";  // what the app calls that file once the mod is in, because it is also how the game is started (Work.Rename). It goes by these two names and no other
+    public const string PutBack = "Put me back in my folder, or make a shortcut to me there.";  // for the app's file, moved out of that folder alone
+    public bool Moved;     // Alone, and this very file was in a whole folder on this PC before (Looker.Here)
+    public string Called;  // which of the two this folder has now, byte for byte as signed; nothing if neither
     public string Root, Trouble; public bool Alone; public Version Version;  // Alone: the app was started without its download, as from inside the zip
     public Dictionary<string, string> Mod = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);    // name in the mods folder -> hash
     public Dictionary<string, string> Rest = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // the other files of the download -> hash
@@ -93,9 +98,13 @@ sealed class Pack {
         return k;
     }
     public string At(string rel) { return Path.Combine(Root, Put, rel); }
+    // The app's names under which this folder holds the very file the maker signed. The signed list always calls it START HERE
+    public List<string> Apps() { string h; return new[] { Later, App }.Where(n => Rest.TryGetValue(App + ".exe", out h) && Files.TryHash(Path.Combine(Root, n + ".exe")) == h).ToList(); }
+    public static bool IsApp(string rel) { return rel.Equals(App + ".exe", StringComparison.OrdinalIgnoreCase); }
+    public string Found(string rel) { return Path.Combine(Root, IsApp(rel) && !System.IO.File.Exists(Path.Combine(Root, rel)) ? Later + ".exe" : rel); }  // where a file of the list is; its hash is still to be looked at
     public Pack Check(bool all) {  // reads every file. `all`: also those that don't go into the mods folder
-        if (Trouble != null) return this;
-        int bad = Mod.Count(f => Files.TryHash(At(f.Key)) != f.Value) + (all ? Rest.Count(f => Files.TryHash(Path.Combine(Root, f.Key)) != f.Value) : 0);
+        Called = Apps().FirstOrDefault(); if (Trouble != null) return this;
+        int bad = Mod.Count(f => Files.TryHash(At(f.Key)) != f.Value) + (all ? Rest.Count(f => Files.TryHash(Found(f.Key)) != f.Value) : 0);
         if (bad > 0 && Mod.Keys.Any(f => At(f).Length > 259 && !System.IO.File.Exists(At(f)))) Trouble = "The folder of this download has a name that is too long for Windows. Move the unzipped folder to a short place, such as C:\\Rykers Mod, and start the app there.";
         else if (bad > 0) Trouble = (bad == 1 ? "One file of this download is missing or damaged." : bad + " files of this download are missing or damaged.") + " Unzip the download again, or get it again from the page where you got it.";
         else if (Signed.Number(System.IO.File.ReadAllText(At(@"Rykers\version.txt")).Trim()) != Version) Trouble = "This download isn't sure which version it is. Please tell us: Report a bug.";

@@ -84,10 +84,7 @@ Sized* sized(const Entity& e) {
     return nullptr;
 }
 bool sizeFile(const char* put) {  // true: the last first try never came back
-    if (put) {
-        if (FILE* f = file(L"Rykers\\resize.txt", L"wb")) fputs(put, f), fclose(f);
-        return false;
-    }
+    if (put) return keepText(L"Rykers\\resize.txt", put), false;
     char b[16] = "";
     if (FILE* f = file(L"Rykers\\resize.txt", L"rb")) fgets(b, sizeof b, f), fclose(f);
     return !strncmp(b, "trying", 6);

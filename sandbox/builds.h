@@ -23,7 +23,7 @@ void text(const std::string& s, float x, float y, float size, uint32_t c, int al
 int oldKey(int k);  // keybind.h
 void keysLine(std::string& s, char what, size_t i, int plus, int minus);
 constexpr uint64_t kBuild0 = 1000;  // keys in the tab OPTIONS from here on are this file's
-constexpr size_t kMostParts = 230, kMostFiles = 200, kMostBytes = 300000;
+constexpr size_t kMostParts = 230, kMostFiles = 5000, kMostBytes = 300000;  // kMostFiles: from there on none is added. All that are there are shown
 std::wstring buildsDir() { return modsDir() + L"Rykers\\builds\\"; }
 bool plainName(const std::string& s) {
     return !s.empty() && s.size() < 60 && s.back() != '.' && s.back() != ' ' && std::all_of(s.begin(), s.end(), [](char c) { return isalnum(uint8_t(c)) || c == ' ' || c == '-' || c == '_' || c == ',' || c == '\''; });
@@ -37,8 +37,35 @@ std::string plain(const std::string& s, size_t most, const char* other) {  // a 
     if (l.size() == 4 && (!l.compare(0, 3, "com") || !l.compare(0, 3, "lpt"))) r.clear();
     return plainName(r) ? r : other;
 }
-std::wstring wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }
-std::wstring pathOf(const std::string& name) { return buildsDir() + wide(name) + L".txt"; }
+// A file may be called anything Windows allows ("Dupe (1)", a name with umlauts or dots), and has to be found again by its name here: each of its letters as one to three bytes, both ways
+std::string named(const wchar_t* s, size_t n) {
+    std::string r;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned c = uint16_t(s[i]);
+        if (c < 0x80) r += char(c);
+        else if (c < 0x800) r += char(0xC0 | c >> 6), r += char(0x80 | (c & 63));
+        else r += char(0xE0 | c >> 12), r += char(0x80 | (c >> 6 & 63)), r += char(0x80 | (c & 63));
+    }
+    return r;
+}
+std::wstring wide(const std::string& s) {
+    std::wstring r;
+    for (size_t i = 0; i < s.size(); ++i) {
+        const auto next = [&] { return i + 1 < s.size() ? unsigned(uint8_t(s[++i]) & 63) : 0u; };
+        const unsigned c = uint8_t(s[i]);
+        if (c < 0x80) r += wchar_t(c);
+        else if (c < 0xE0) r += wchar_t((c & 31) << 6 | next());
+        else { const unsigned a = next(), b = next(); r += wchar_t((c & 15) << 12 | a << 6 | b); }
+    }
+    return r;
+}
+std::string onScreen(const std::string& name) {  // plain signs only, as an addon's title: nothing the game could take for a sign of its own
+    std::string r;
+    for (const char c : name) if ((c & 0xC0) != 0x80) r += c < 32 || c > 126 || strchr("~<>%\\{}|", c) ? '?' : c;
+    return r.empty() ? "(No Name)" : r;
+}
+std::wstring longPath(const std::wstring& p) { return p.size() < 240 || !p.compare(0, 2, L"\\\\") ? p : L"\\\\?\\" + p; }  // Windows refuses a path of more than 259 letters without this
+std::wstring pathOf(const std::string& name) { return longPath(buildsDir() + wide(name) + L".txt"); }
 bool isThere(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 // ---- Writing ----
@@ -100,16 +127,18 @@ std::string fileName(const std::string& wish) {  // one that isn't taken yet
     for (int i = 2; i < 1000 && isThere(pathOf(n)); ++i) n = wish.substr(0, 50) + " " + std::to_string(i);
     return n;
 }
-bool keepFile(const std::string& name, const std::string& text) {  // to the disk first, and only then in the old one's place: whatever happens, one of them is whole
+// To the disk first, and only then under its name: whatever happens, no half file has it. Never over one that is there, whoever made it: false then as well, and isThere() tells.
+// Two games at once each have a file of their own meanwhile
+bool keepFile(const std::string& name, const std::string& text) {
     CreateDirectoryW((modsDir() + L"Rykers").c_str(), nullptr);
     CreateDirectoryW(buildsDir().c_str(), nullptr);
-    const std::wstring to = pathOf(name), now = to + L".new";
+    const std::wstring to = pathOf(name), now = to + L"." + std::to_wstring(GetCurrentProcessId()) + L".new";
     const HANDLE h = CreateFileW(now.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return logf("dupes: a file can't be made (%lu)", GetLastError()), false;
     DWORD n = 0;
     const bool whole = WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr) && n == text.size() && FlushFileBuffers(h);
     CloseHandle(h);
-    if (whole && MoveFileExW(now.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    if (whole && MoveFileExW(now.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
     logf("dupes: a file couldn't be written whole (%lu)", GetLastError());
     DeleteFileW(now.c_str());
     return false;
@@ -323,9 +352,9 @@ bool loadText(const std::string& name, std::string* s) {
 #include "starters.h"
 // ---- The files there are ----
 struct Saved {
-    std::string name, by;
+    std::string name, by, up;  // up: its name on the server; empty: it would be another one there, so it never goes up
     uint64_t time = 0, bytes = 0;
-    bool read = false, good = false;
+    bool head = false, read = false, good = false;  // head: by, id and when are known
     int parts = 0, out = 0;
     uint32_t id = 0;
     int64_t when = 0;
@@ -356,7 +385,7 @@ void sentAs(const std::string& name) {
     if (sscanf_s(lower(name).c_str(), "dupe %d%c", &n, &more, 1u) == 1 && n > g_sent && n <= 99999) g_sent = n, keepShare();
 }
 bool mineShared(const std::string& name, uint32_t* id = nullptr) {
-    for (const CloudDupe& c : cloudList()) if (c.mine && !_stricmp(c.name.c_str(), cloudPlain(name, kCloudName, "Dupe").c_str())) { if (id) *id = c.id; return true; }
+    if (plainName(name)) for (const CloudDupe& c : cloudList()) if (c.mine && !_stricmp(c.name.c_str(), cloudPlain(name, kCloudName, "Dupe").c_str())) { if (id) *id = c.id; return true; }
     return false;
 }
 enum : uint64_t { D_NEW = 1, D_REFRESH, D_SHARE, D_FILE = 0x1000, D_CLOUD = 0x100000000ull };  // keys in the tab DUPES; for D_FILE and D_CLOUD the rest says which one
@@ -366,13 +395,15 @@ void listDupes() {  // the tab, from what is known
     t.items.clear();
     t.cats.clear();
     put(DUPES, kMineGroup, "Save A New One", D_NEW);
-    for (size_t i = 0; i < g_saved.size(); ++i) put(DUPES, kMineGroup, g_saved[i].name, D_FILE + i);
+    for (size_t i = 0; i < g_saved.size(); ++i) put(DUPES, kMineGroup, onScreen(g_saved[i].name), D_FILE + i);
     if (!kCoop || cloudState() == CLOUD_NONE) return;
     put(DUPES, kTheirGroup, "Refresh", D_REFRESH);
     put(DUPES, kTheirGroup, "Share What I Save", D_SHARE);
     for (const CloudDupe& c : cloudList()) put(DUPES, kTheirGroup, plain(c.name, 50, "Dupe"), D_CLOUD + c.id);
 }
 void readHead(Saved& s) {  // from its first lines, for those that aren't in view too: whose it was, and which one of the server's
+    if (s.head) return;
+    s.head = true;
     FILE* f = nullptr;
     if (_wfopen_s(&f, pathOf(s.name).c_str(), L"rb") || !f) return;
     char b[200];
@@ -391,20 +422,22 @@ void listBuilds() {  // when the menu opens, and after every change
     readShare();
     starters::once();
     std::vector<Saved> now;
+    std::unordered_map<std::string, const Saved*> had;
+    for (const Saved& o : g_saved) had[o.name] = &o;
     WIN32_FIND_DATAW d;
-    const HANDLE h = FindFirstFileW((buildsDir() + L"*.txt").c_str(), &d);
+    const HANDLE h = FindFirstFileExW((buildsDir() + L"*.txt").c_str(), FindExInfoBasic, &d, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             Saved s;
-            for (const wchar_t* c = d.cFileName; *c; ++c) s.name += *c < 127 ? char(*c) : '?';
-            s.name.resize(s.name.size() - std::min<size_t>(4, s.name.size()));
+            const size_t n = wcslen(d.cFileName);
+            if (n < 4 || _wcsicmp(d.cFileName + n - 4, L".txt") || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;  // Windows' own short names let .txt2 through
+            s.name = named(d.cFileName, n - 4);
             s.time = uint64_t(d.ftLastWriteTime.dwHighDateTime) << 32 | d.ftLastWriteTime.dwLowDateTime;
             s.bytes = uint64_t(d.nFileSizeHigh) << 32 | d.nFileSizeLow;
-            if (!plainName(s.name) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            bool known = false;
-            for (const Saved& o : g_saved) if (o.name == s.name && o.time == s.time && o.bytes == s.bytes) s = o, known = true;
-            if (!known) readHead(s);
-            now.push_back(s);
+            const auto o = had.find(s.name);
+            if (o != had.end() && o->second->time == s.time && o->second->bytes == s.bytes) s = *o->second;
+            else if (plainName(s.name)) s.up = cloudPlain(s.name, kCloudName, "Dupe");
+            now.push_back(s);  // nothing is opened here: with a thousand of them the menu would wait for it (headsTick)
         } while (FindNextFileW(h, &d));
         FindClose(h);
     }
@@ -413,11 +446,14 @@ void listBuilds() {  // when the menu opens, and after every change
     if (is != met) for (Saved& s : now) s.read = false;
     met = is;
     std::sort(now.begin(), now.end(), [](const Saved& a, const Saved& b) { return a.time != b.time ? a.time > b.time : a.name < b.name; });
-    if (now.size() > kMostFiles) now.resize(kMostFiles);
     g_saved = now;
     listDupes();
     const std::vector<Item>& o = g_tabs[OPTIONS].items;
     if (std::none_of(o.begin(), o.end(), [](const Item& i) { return i.key == kBuild0; })) put(OPTIONS, "Saved Builds", "Open The Tab Dupes", kBuild0);
+}
+void headsTick() {  // the tab is in view and there is a server: a few files in each frame
+    size_t n = 0;
+    for (Saved& s : g_saved) if (!s.head) { readHead(s); if (++n >= 8) return; }
 }
 bool loadDupe(const std::string& name, Dupe* d) {
     std::string s;
@@ -426,7 +462,7 @@ bool loadDupe(const std::string& name, Dupe* d) {
     return true;
 }
 void lookInto(Saved& s) {  // its icons: the largest of its things
-    s.read = true;
+    s.read = s.head = true;
     Dupe d;
     s.good = s.bytes <= kMostBytes && loadDupe(s.name, &d);
     if (!s.good) return logf("dupes: a file of %llu bytes in Rykers\\builds can't be read and stays as it is", static_cast<unsigned long long>(s.bytes));
@@ -446,7 +482,7 @@ const CloudDupe* cloudOf(const Item& i) {
     return nullptr;
 }
 Saved* keptOf(const CloudDupe& c) {  // the same one among your files
-    for (Saved& s : g_saved) if (!(s.read && !s.good) && (c.mine ? s.by.empty() && !_stricmp(cloudPlain(s.name, kCloudName, "Dupe").c_str(), c.name.c_str()) : s.id == c.id && s.when == c.when)) return &s;
+    for (Saved& s : g_saved) if (s.head && !(s.read && !s.good) && (c.mine ? s.by.empty() && !s.up.empty() && !_stricmp(s.up.c_str(), c.name.c_str()) : s.id == c.id && s.when == c.when)) return &s;
     return nullptr;
 }
 
@@ -457,12 +493,13 @@ void takeDupe(const Dupe& all, const std::string& how) {
     const Dupe d = makeable(all);
     if (d.things.empty()) return notify("None of its parts can be made here");
     g_dupe = d;
+    g_dupe.name = onScreen(d.name);
     g_dupeTurn = 0;
     chooseTool(T_DUPE);
     close();
     takeGun(TOOL_GUN);
     const int notHere = d.out - d.lookOut;
-    notify((how + d.name + (d.by.empty() ? "" : " by " + d.by) + ": right click puts it down, the wheel turns it" + (notHere ? ". " + std::to_string(notHere) + (notHere == 1 ? " of its parts isn't" : " of its parts aren't") + " in your menu yet" : "") +
+    notify((how + onScreen(d.name) + (d.by.empty() ? "" : " by " + d.by) + ": right click puts it down, the wheel turns it" + (notHere ? ". " + std::to_string(notHere) + (notHere == 1 ? " of its parts isn't" : " of its parts aren't") + " in your menu yet" : "") +
             (d.lookOut ? ". " + std::to_string(d.lookOut) + (d.lookOut == 1 ? " prop of another game was" : " props of another game were") + " left out: that game isn't on this PC" : "")).c_str());
 }
 void takeFile(const std::string& name) {
@@ -472,17 +509,20 @@ void takeFile(const std::string& name) {
 }
 bool lastDupe() {
     listBuilds();
-    for (const Saved& s : g_saved) {
+    for (Saved& s : g_saved) {
         Dupe d;
+        readHead(s);
         if (starters::example(s.name, s.by) || !loadDupe(s.name, &d)) continue;  // an example only when it is picked
         d = makeable(d);
         if (d.things.empty()) continue;
         g_dupe = d;
+        g_dupe.name = onScreen(d.name);
         return true;
     }
     return false;
 }
 bool share(const std::string& name, const std::string& text) {  // cloud.h says how it went when it's up there, or why not
+    if (!plainName(name)) return false;  // the server would leave signs out of it, and it could take the place of another one of yours
     if (!cloudSave(name, text)) return false;
     sentAs(name);
     tellSaved(name, true);
@@ -492,10 +532,13 @@ bool saveDupe(Dupe d, const LeftOut& left) {  // what the tool gun just copied
     listBuilds();
     if (d.things.size() > kMostParts || d.links.size() > kMostTies) return notify(("That's more than fits in one dupe: at most " + std::to_string(kMostParts) + " things and " + std::to_string(kMostTies) + " ties").c_str()), false;
     if (g_saved.size() >= kMostFiles) return notify("That's a lot of dupes: throw one away first, in the tab Dupes"), false;
-    for (int i = g_sent + 1; d.name.empty(); ++i) {  // never a number that may be on the server: the new one would take that one's place there
+    const bool named = !d.name.empty();
+    if (named) d.name = fileName(d.name);
+    const auto number = [&] { for (int i = g_sent + 1; d.name.empty(); ++i) {  // never a number that may be on the server: the new one would take that one's place there
         const std::string n = "Dupe " + std::to_string(i);
         if (!isThere(pathOf(n)) && !isThere(pathOf(n) + L".old") && !mineShared(n)) d.name = n;
-    }
+    } };
+    number();
     const std::string text = dupeText(d);
     Dupe back;
     if (!readDupe(text, &back) || back.things.size() != d.things.size() || back.links.size() != d.links.size()) {  // never a file that can't be read again
@@ -503,7 +546,10 @@ bool saveDupe(Dupe d, const LeftOut& left) {  // what the tool gun just copied
         return notify("It couldn't be saved: something in it isn't as it should be"), false;
     }
     if (back.out == int(d.things.size())) return notify("None of that is in your menu, so it wouldn't come back from a file: nothing was saved"), false;
-    if (!keepFile(d.name, text)) return notify("It couldn't be saved: the folder Rykers\\builds can't be written to"), false;
+    for (int i = 0; !keepFile(d.name, text); ++i) {
+        if (named || i >= 20 || !isThere(pathOf(d.name))) return notify("It couldn't be saved: the folder Rykers\\builds can't be written to"), false;
+        d.name.clear(), number();  // another game that runs beside this one took that number in between
+    }
     g_dupe = d;
     g_dupeTurn = 0;
     const bool shares = g_share && cloudState() != CLOUD_NONE && share(d.name, text);
@@ -558,14 +604,9 @@ void cloudsTick(ULONGLONG t) {
         g_fetch.id = 0;
         Dupe d;
         if (!readDupe(text, &d)) return logf("dupes: the server's %u can't be read, %zu bytes", id, text.size()), notify("That dupe can't be read here: perhaps it's from a newer version");
-        d.by = g_fetch.by, d.id = id, d.when = g_fetch.when, d.name.clear();
+        d.by = g_fetch.by, d.id = id, d.when = g_fetch.when;
         listBuilds();
-        for (Saved& s : g_saved) {
-            if (s.id != id || s.by.empty()) continue;
-            if (!s.read) lookInto(s);
-            if (s.good) d.name = s.name;  // one that can't be read stays as it is
-        }
-        if (d.name.empty()) d.name = fileName(g_fetch.name);
+        d.name = fileName(g_fetch.name);  // always a file of its own: the one you have may be of another server that has the same number, or a version you want to keep
         const bool kept = g_saved.size() < kMostFiles && keepFile(d.name, dupeText(d));
         listBuilds();
         takeDupe(d, kept ? "Yours now too: " : "It couldn't be kept in Rykers\\builds, but here it is: ");
@@ -590,6 +631,7 @@ void dupeAct(const Item& i) {
     if (const Saved* const s = savedOf(i)) return takeFile(std::string(s->name));
     const CloudDupe* const c = cloudOf(i);
     if (!c) return;
+    for (Saved& s : g_saved) readHead(s);
     while (Saved* const s = keptOf(*c)) {
         if (!s->read) lookInto(*s);
         if (s->good) return takeFile(std::string(s->name));
@@ -647,11 +689,12 @@ std::vector<SheetLine> sheetLines() {
 Box sheetBox() { return {X0 + (X1 - X0) * .31f, kTop + .13f, (X1 - X0) * .46f, .085f + kRowH * float(sheetLines().size())}; }
 Box sheetLine(int i) { const Box b = sheetBox(); return {b.x + .012f, b.y + .072f + kRowH * float(i), b.w - .024f, kRowH - kGap}; }
 void throwAway(const std::string& name) {  // not for good: it only gets another ending
-    std::wstring to = pathOf(name) + L".old";
-    for (int i = 2; i < 100 && isThere(to); ++i) to = pathOf(name) + L".old" + std::to_wstring(i);
-    const bool done = MoveFileExW(pathOf(name).c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    const std::wstring from = longPath(buildsDir() + wide(name).substr(0, 240) + L".txt");  // a name of 255 letters has no room for the ending
+    std::wstring to = from + L".old";
+    for (int i = 2; i < 10000 && isThere(to); ++i) to = from + L".old" + std::to_wstring(i);
+    const bool done = MoveFileExW(pathOf(name).c_str(), to.c_str(), 0) != 0;  // never over one that was thrown away before
     listBuilds();
-    notify(done ? ("Thrown away: " + name).c_str() : "That didn't work");
+    notify(done ? ("Thrown away: " + onScreen(name)).c_str() : "That didn't work");
 }
 void renamed() {  // Enter, after typing
     const std::string from = g_sheet, to = plain(g_newName, 50, "");
@@ -668,7 +711,7 @@ void renamed() {  // Enter, after typing
     }
     if (!MoveFileExW(pathOf(from).c_str(), pathOf(to).c_str(), MOVEFILE_WRITE_THROUGH)) return notify("That name didn't work");
     if (shared && cloudSave(to, text, id)) sentAs(to);  // there as well: the old one goes once this one has arrived
-    if (g_dupe.name == from) g_dupe.name = to;
+    if (g_dupe.name == onScreen(from)) g_dupe.name = to;
     g_sheet = to;
     listBuilds();
 }
@@ -685,10 +728,11 @@ bool sheetClick(float x, float y) {  // true: it was for the small page
     const std::string name = g_sheet;
     switch (what) {
         case B_TAKE: shutSheet(); takeFile(name); break;
-        case B_RENAME: g_renaming = g_typing = true, g_newName = name; break;
+        case B_RENAME: g_renaming = g_typing = true, g_newName = plainName(name) ? name : plain(name, 40, ""); break;
         case B_SHARE: {
             Dupe d;
             if (!loadDupe(name, &d)) { notify("That file isn't a build I can read"); break; }
+            if (!plainName(name)) { notify("Give it another name first, with only letters and numbers: then it can go to the server"); break; }
             if (share(name, dupeText(d))) notify("On its way to the server...");
             break;
         }
@@ -731,7 +775,7 @@ void drawDupe(const Item& i, const Box& b, bool hot) {  // a tile
         for (int k = 0; k < 3; ++k) {  // the largest, and two more beside it
             if (!s->pic[k]) continue;
             const float h = k ? high * .46f : high, w = h / g_wide, x = k ? mid + high / g_wide * .32f : mid - w / 2 - (s->pic[1] ? w * .24f : 0), y = k == 2 ? b.y + .004f + high * .52f : b.y + .004f;
-            const int p = picture(PROPS, {"", "", s->pic[k]}), sign = p == -1 ? symbols::ofProp(s->pic[k]) : -1;
+            const int p = picture(PROPS, {"", "", s->pic[k]}), sign = p < 0 ? symbols::ofProp(s->pic[k]) : -1;
             if (p >= 0) drawImage(p, x, y, w, h, 1.f);
             else if (sign >= 0) drawImage(sign, x + w * .14f, y + h * .14f, w * .72f, h * .72f, .62f);
         }
@@ -751,7 +795,7 @@ void drawSheet(float mx, float my, ULONGLONG t) {
     const Box b = sheetBox();
     drawRect(b.x - .001f, b.y - .0018f, b.w + .002f, b.h + .0036f, kFrame);
     rect(b, kBack);
-    std::string title = g_sheet, under;
+    std::string title = onScreen(g_sheet), under;
     for (const Saved& s : g_saved) if (s.name == g_sheet && s.good) under = std::to_string(s.parts) + " parts" + (s.by.empty() ? "" : ", by " + s.by) + (s.out ? ". " + std::to_string(s.out) + " of them aren't in your menu yet" : "");
     for (const CloudDupe& c : cloudList()) if (g_sheetCloud && c.id == g_sheetCloud) title = plain(c.name, 50, "Dupe"), under = c.mine ? "Yours, on the friends' server" : "By " + plain(c.by, 24, "a friend") + ", on your server";
     if (g_renaming) {
@@ -775,7 +819,8 @@ void drawDupes(float mx, float my, ULONGLONG t) {  // over the tiles
                            : is == CLOUD_OLD ? "The friends' server doesn't know dupes yet. Your own dupes are all here."
                            : cloudList().empty() ? "Nobody has shared a dupe yet." : g_share ? "What you save is shared with your friends." : "What you save stays with you: Share What I Save is off.";
     text(what, X0 + kSide + .008f, kBottom - .022f, .0165f, kDim, 0, X1 - X0 - kSide - .03f);
-    if (g_search.empty() && std::all_of(g_saved.begin(), g_saved.end(), [](const Saved& s) { return starters::example(s.name, s.by); }))
+    if (is != CLOUD_NONE) headsTick();
+    if (g_search.empty() && std::all_of(g_saved.begin(), g_saved.end(), [](Saved& s) { return !s.name.compare(0, 8, "Example ") && (readHead(s), starters::example(s.name, s.by)); }))
         text("Make your own: build something, click Save A New One, then left click what you built.", X0 + kSide + .008f, kBottom - (what.empty() ? .022f : .044f), .0165f, kText, 0, X1 - X0 - kSide - .03f);
     drawSheet(mx, my, t);
 }

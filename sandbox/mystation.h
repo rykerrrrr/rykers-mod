@@ -192,9 +192,10 @@ void firstFiles() {  // the folder, the name and the note, where they aren't yet
     CreateDirectoryW(g_dir.substr(0, g_dir.find_last_of(L'\\', g_dir.size() - 2)).c_str(), nullptr);
     CreateDirectoryW(g_dir.c_str(), nullptr);
     FILE* f = nullptr;
-    if (GetFileAttributesW((g_dir + L"station.txt").c_str()) == INVALID_FILE_ATTRIBUTES && !_wfopen_s(&f, (g_dir + L"station.txt").c_str(), L"wb") && f) {
-        fputs("Ryker's Station\r\n", f);
-        fclose(f);
+    const std::wstring name = g_dir + L"station.txt", now = name + L".new";
+    if (GetFileAttributesW(name.c_str()) == INVALID_FILE_ATTRIBUTES && !_wfopen_s(&f, now.c_str(), L"wb") && f) {  // beside it first: a full disk leaves none, not an empty one
+        const bool whole = fputs("Ryker's Station\r\n", f) >= 0;
+        if (fclose(f) || !whole || !MoveFileExW(now.c_str(), name.c_str(), MOVEFILE_WRITE_THROUGH)) DeleteFileW(now.c_str());
     }
     if (!_wfopen_s(&f, (g_dir + L"READ ME.txt").c_str(), L"wb") && f) {  // ours: written anew at every start
         fputs("RYKER'S STATION\r\n"

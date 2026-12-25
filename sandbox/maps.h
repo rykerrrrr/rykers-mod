@@ -304,8 +304,10 @@ void orphanTick(ULONGLONG t) {
     }
 }
 std::string reason(uint32_t e, const std::string& name) {  // for the player; meshdraw::why(e) goes in the log
-    if (e == vdb::E_BUDGET || e == vdb::E_TOO_BIG) return "The map " + name + " needs more memory than there is for maps. Try a smaller one";
-    if (e == vdb::E_NOT_FOUND || e == vdb::E_BAD_FILE || e == vdb::E_NAME) return "The files of " + name + " are gone or broken. In the list: Remove, then Get makes it again";
+    if (e == vdb::E_BUDGET) return "The map " + name + " needs more memory than there is for maps. Try a smaller one";
+    if (e == vdb::E_TOO_BIG) return "The map " + name + " is too big to be drawn. Its files are fine: getting it again won't help. Try a smaller one";
+    if (e == vdb::E_BAD_FILE) return "The files of " + name + " can't be read. In the list: Remove, then Get makes it again. If it says this again, the map doesn't work yet";
+    if (e == vdb::E_NOT_FOUND || e == vdb::E_NAME) return "The files of " + name + " are gone. In the list: Remove, then Get makes it again";
     return runner::kCant;
 }
 bool item(const std::string& mesh, const Vector3& at, vdb::Item* it) {  // the map, where maps.txt puts it, turned as it is (heading 0)
@@ -621,7 +623,7 @@ void unloading() {  // Insert, or the game closes: back where you were, the map 
 }
 
 // ---- The tab ----
-enum Button { B_GO = 1, B_YES, B_NO, B_LEAVE, B_NEXT, B_PREV, B_LIST, B_LIFE, B_NOISE, B_LIFELIST, B_WEATHER, B_PEOPLE, B_LOOSE, B_BREAK, B_MARKS, B_STAND };
+enum Button { B_GO = 1, B_YES, B_NO, B_LEAVE, B_NEXT, B_PREV, B_LIST, B_LIFE, B_NOISE, B_LIFELIST, B_WEATHER, B_PEOPLE, B_LOOSE, B_BREAK, B_MARKS, B_STAND, B_AGAIN };
 struct Btn { Box b; int what; std::string label; };
 constexpr float kPageX = X0 + kSide + .012f, kPageX1 = X1 - .016f, kPicW = (kPageX1 - kPageX) * .5f, kRight = kPageX + kPicW + .014f, kRightW = kPageX1 - kRight, kBtnH = .04f;
 const Map* paged() { return g_page >= 0 && size_t(g_page) < g_list.maps.size() ? &g_list.maps[size_t(g_page)] : nullptr; }
@@ -638,7 +640,8 @@ std::vector<Btn> buttons() {
         v.push_back({{kRight, y, kRightW / 2 - kGap, kBtnH - kGap}, B_YES, "Yes, Go There"});
         v.push_back({{kRight + kRightW / 2, y, kRightW / 2, kBtnH - kGap}, B_NO, "Cancel"});
         y += kBtnH;
-    } else add(B_GO, "Go There");
+    } else if (runner::needs() == 4) add(B_AGAIN, "Try Maps Again");
+    else add(B_GO, "Go There");
     if (g_here.on && !hereIs(*m) && !busy()) add(B_LEAVE, "Leave Map (" + g_here.map.name + ")");
     if (!m->next.to.empty()) add(B_NEXT, "Next Map: " + m->next.to);
     if (!m->prev.to.empty()) add(B_PREV, "Previous Map: " + m->prev.to);
@@ -733,6 +736,7 @@ void draw(float mx, float my, bool empty) {
     }
     std::vector<std::string> say = {floorOf(*m) ? "It has a floor: you walk on it, and drive the car you drive. V flies (noclip)." : mfloor::on() ? "No floor file for it: you arrive in noclip (V). V again drops you into the sea." : "Map Floors are off (Options > Sandbox): you arrive in noclip (V)."};
     if (const char* cant = runner::cant()) say = {cant};
+    else if (const char* yet = runner::untestedLine()) say.push_back(yet);
     if (friends()) say.push_back("Only you see this map.");
     if (hereIs(*m) && *mapLifeLine()) say.insert(say.begin(), mapLifeLine());
     lines(say, kRight, (v.empty() ? kTop + .13f : v.back().b.y + kBtnH) + .012f, kRightW);
@@ -761,6 +765,7 @@ bool click(float x, float y) {
                 if (const char* why = drawer(true)) { notify(why); break; }  // nothing starts, and nothing is asked
                 g_asked = true;
                 break;
+            case B_AGAIN: notify(runner::tryAgain() ? "Maps get one more try. Start the game again." : "That didn't work. Start the game again, then try once more."); break;
             case B_NO: g_asked = false; break;
             case B_YES: go(*m, nullptr); break;
             case B_LEAVE: leaveMap(); break;
@@ -807,6 +812,7 @@ void drawMaps(float mx, float my, bool empty) { maps::draw(mx, my, empty); }
 std::string mapsFoot(uint32_t* rgba) {  // in the menu's last line instead of what a click does: maps can't be drawn, or what the map maker does ("Adding 2 new maps (...)...")
     if (maps::paged()) return {};
     if (const char* cant = runner::cant()) return *rgba = kCare, cant;
+    if (const char* yet = runner::untestedLine(); yet && (maps::pick::there() || mounter::g_line.empty())) return *rgba = kDim, yet;
     return *rgba = kDim, maps::pick::there() ? std::string() : mounter::g_line;
 }
 void drawMapTile(const Item& i, const Box& b, float mx, float my) { maps::drawTile(i, b, mx, my); }

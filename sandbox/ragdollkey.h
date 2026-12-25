@@ -65,8 +65,7 @@ void ragdollWait() {
         g_ragdollWatch = Watch{};  // it is still held down
         ragdollTile();
         logf("keys: the ragdoll is on %s now", ragdollName().c_str());
-        bool ok = false;
-        if (FILE* const f = file(L"Rykers\\keys.txt", L"wb")) ok = fprintf(f, "ragdoll %d\n", g_ragdollKey) > 0, ok = fclose(f) == 0 && ok;
+        const bool ok = keepf(L"Rykers\\keys.txt", "ragdoll %d\n", g_ragdollKey);
         return notify(!ok ? "That key works until the game closes: Rykers\\keys.txt couldn't be written" : g_ragdollKey ? ("Ragdoll is on " + ragdollName() + " now").c_str() : "Ragdoll has no key now");
     }
 }

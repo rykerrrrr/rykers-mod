@@ -1,4 +1,4 @@
-// Rykers Mod.exe, in the download "START HERE - Install Rykers Mod.exe": a window. With "--quiet" the same work without one, for tests and for people who like scripts:
+// Rykers Mod.exe, in the download "START HERE - Install Rykers Mod.exe" until the mod is in: a window. With "--quiet" the same work without one, for tests and for people who like scripts:
 //   Rykers Mod.exe install|update|fix|remove|goback|status --quiet [--mods <folder or vodka.exe>] [--wait <seconds>] [--yes]
 //   --wait: how long to wait for the game to be closed (0 if not given)   --yes: go on when there are no saves to copy
 // Numbers it ends with: 0 done, 1 it didn't work and nothing is half, 2 words I don't know, 3 the game or the launcher's build runs, 5 a person has to decide something
@@ -49,7 +49,7 @@ static class Program {
             Place p = Place.Real();
 #endif
             var memory = new Memory(p); var log = p.Log;
-            if (mods != null) memory["mods"] = Looker.FromPick(Full(mods));
+            if (mods != null) new Looker(p, edition, memory).Pick(Looker.FromPick(Full(mods)));
             if (!quiet) return MainWindow.Run(p, edition, memory, log);
             var job = new Job { Say = Out, Waiting = s => { if (s != null) Out(s); }, NoSaves = () => yes, WaitSeconds = wait };
             var work = new Work(p, edition, memory, log, job);

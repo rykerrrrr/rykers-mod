@@ -13,7 +13,7 @@
 bool offered(Kind kind, uint64_t key);  // things.h
 extern int g_tab, g_cat[], g_scroll;
 extern std::string g_search;
-namespace runner { unsigned needs(); }  // runner.h
+namespace runner { unsigned needs(); const char* early(); bool rdna(); }  // runner.h
 namespace mounter { const char* cant(); void known(); std::wstring propScript(); HANDLE launch(const std::wstring& script, const std::wstring& args, DWORD priority); bool ready(ULONGLONG t); }  // mounter.h
 #include "gamelist.h"
 #include "gamestate.h"
@@ -322,7 +322,7 @@ bool prepare(Order* o) {
 }
 std::string cantShow(const char* what) {  // by what the map drawer needs now: Fix finds nothing wrong when only DLSS is off
     const unsigned n = runner::needs();
-    return std::string(what) + (n == 1 ? " need DLSS, FSR or XeSS. Turn one on in the game's graphics settings" : n == 2 ? " are off this time. Start the game again to get them back" : " can't be shown right now. Open the Rykers Mod app and press Fix");
+    return std::string(what) + (n == 1 ? " need DLSS, FSR or XeSS. Turn one on in the game's graphics settings" : n == 2 ? " are off this time. Start the game again to get them back" : n == 3 ? runner::rdna() ? " don't work with Vodka-RDNA yet. Only a newer Rykers Mod can change that" : " don't work with this Vodka yet. Only a newer Rykers Mod can change that" : n == 4 && *runner::early() ? " are off for now, because the game stopped early. A map's page in the tab Maps brings them back" : n == 4 ? " are off: the game stopped with them on this Vodka. A map's page in the tab Maps can try again" : " can't be shown right now. Open the Rykers Mod app and press Fix");
 }
 size_t waits() { return g_later.size(); }
 void order(Order o) {  // spawn() (menu.h) has worked out where
@@ -464,7 +464,7 @@ void tick(bool on, bool loading, ULONGLONG t) {
             }
             if (s == meshdraw::WAITING && t - since > 15000 && g_told.insert(l.mesh).second) {
                 logf("hl2: %s isn't loaded after 15 s", l.mesh.c_str());
-                snprintf(m, sizeof m, kPublic ? runner::needs() == 1 ? "%s needs DLSS, FSR or XeSS on in the game's graphics settings: you see the GTA prop under it" : runner::needs() == 2 ? "%s can't be shown this time: you see the GTA prop under it. Start the game again" : "%s can't be shown right now: you see the GTA prop under it. Open the Rykers Mod app and press Fix" : "Vodka hasn't loaded %s yet: is F10 > Picture > Extra meshes (test) on? Until then the GTA prop under it shows", ownPart(l.look).c_str());
+                snprintf(m, sizeof m, kPublic ? runner::needs() == 1 ? "%s needs DLSS, FSR or XeSS on in the game's graphics settings: you see the GTA prop under it" : runner::needs() == 2 ? "%s can't be shown this time: you see the GTA prop under it. Start the game again" : *runner::early() ? "%s can't be shown for now: you see the GTA prop under it. A map's page in the tab Maps brings it back" : runner::needs() >= 3 ? "%s doesn't work with this Vodka yet: you see the GTA prop under it. Only a newer Rykers Mod can change that" : "%s can't be shown right now: you see the GTA prop under it. Open the Rykers Mod app and press Fix" : "Vodka hasn't loaded %s yet: is F10 > Picture > Extra meshes (test) on? Until then the GTA prop under it shows", ownPart(l.look).c_str());
                 notify(m);
             }
             const bool hide = drawn && meshdraw::drawing(t);

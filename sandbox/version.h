@@ -1,6 +1,6 @@
 // Rykers Mod. GPL-3.0-or-later, see LICENSE. SPDX-License-Identifier: GPL-3.0-or-later
 // What this copy of the mod is called, and which Vodka runs the game. make-pack.ps1 reads the number from here. Included by menu.h in front of peers.h.
-constexpr char kModVersion[] = "0.10.0";
+constexpr char kModVersion[] = "0.10.1";
 #define RYKERS_NAMED "0.10 Early Access Alpha"  // what players read: F4, All Keys, the start screen; the number above is for files, updates and friends
 constexpr char kModShown[] = RYKERS_NAMED;
 std::string plainVersion(const std::string& s) {  // "v0.6.3 " -> "0.6.3"; only letters, numbers, dots and dashes, 12 of them

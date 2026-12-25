@@ -54,7 +54,7 @@ bool lookSet(ULONGLONG t) {  // once a second. true: read anew
     const std::wstring path = modsDir() + L"Rykers\\ladders.txt";
     WIN32_FILE_ATTRIBUTE_DATA a{};
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) {
-        if (FILE* f = file(L"Rykers\\ladders.txt", L"wb")) fputs(kFile, f), fclose(f);
+        keepText(L"Rykers\\ladders.txt", kFile);
         if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) return false;
     }
     const uint64_t stamp = uint64_t(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime;
@@ -128,7 +128,7 @@ void hint() {  // the first time ever
     if (g_y.hinted) return;
     g_y.hinted = true;
     if (FILE* f = file(L"Rykers\\ladders-seen.txt", L"rb")) return void(fclose(f));
-    if (FILE* f = file(L"Rykers\\ladders-seen.txt", L"wb")) fputs("The hint for ladders was shown. Delete this file to see it again.\n", f), fclose(f);
+    keepText(L"Rykers\\ladders-seen.txt", "The hint for ladders was shown. Delete this file to see it again.\n");
     notify("Ladder: walk into it or press E. W up, S down, Shift faster, Space jumps off");
 }
 void grab(const Ped& p) {

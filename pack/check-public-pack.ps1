@@ -137,11 +137,11 @@ $keyRes = @(
     @{ re = '(?i)(relaykey|listkey|hostkey|secret|password|passwd|token|apikey|api_key)\s*[=:]\s*["'']?[A-Za-z0-9+/_-]{8,}'; n = 'a key= line' },
     @{ re = 'ssh-(rsa|ed25519|dss) AAAA|ecdsa-sha2-nistp\d+ AAAA'; n = 'an SSH key' }, @{ re = '\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9]{32,})'; n = 'an access token' },
     @{ re = '[A-Za-z0-9+/]{300,}={0,2}'; n = 'a long base64 run (a key or hidden data)' }, @{ re = '(?i)\.ssh[\\/]|multiplayer\.txt.{0,40}relaykey'; n = 'a pointer to a private key file' })
-$keyRes += @{ re = '(?i)\b[0-9a-f]{40,}\b'; n = 'a long hex string (a key or a fingerprint)' }
+$keyRes += @{ re = '(?i)\b(?!0+\b)[0-9a-f]{40,}\b'; n = 'a long hex string (a key or a fingerprint)' }
 $keyRes += @{ t = 1; re = '(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])'; n = 'a 32-byte key in base64' }, @{ t = 1; re = '(?i)\b[0-9a-f]{32}\b'; n = '32 hex letters (a key)' }, @{ t = 1; re = '\bRYKERS-(?=[A-Z0-9-]*\d)[A-Z0-9]{4,}'; n = 'a join code' }  # t: in texts only
 $oldRes = @(@{ re = '(?i)physics gun|gravity gun|tool ?gun'; n = 'Physics/Gravity/Tool Gun' }, @{ re = "(?i)garry'?s|\bgmod\b|\bgm_(flatgrass|construct)"; n = "the other game's name"; names = 1 },
     @{ re = '(?<![A-Za-z_])Flatgrass(?![a-z])'; n = 'Flatgrass' }, @{ re = '(?<![A-Za-z_])Construct(?![a-z_])'; n = 'Construct (removed for this release)' }, @{ re = '(?<![A-Za-z_])Pills(?![a-z])'; n = 'the Pills tab' })
-$okIn = @{ $exeIs = @('buymeacoffee.com', 'system.io', 'system.net', 'rykersmod.app'); "$Put\Sandbox.asi" = @('store.steampowered.com') }  # the coffee button is in the app only. The others are .NET's names and its own
+$okIn = @{ $exeIs = @('system.io', 'system.net', 'rykersmod.app'); "$Put\Sandbox.asi" = @('store.steampowered.com') }  # no coffee link anywhere in the pack. These are .NET's names and its own
 $okHosts = @('github.com', 'striatagames.com', 'githubusercontent.com', 'kerosene.gg', 'gnu.org', 'fsf.org', 'creativecommons.org', 'microsoft.com') + $AllowHost
 # The Workshop helper has two public keys in it. They may stand there, and only there: the Workshop's by its fingerprint, the update list's as given
 $WorkshopKeySha = '0B3BEA283DEF624FADFE3427CF1A99B682F383A9F185776AE6E5095AD571D8BA'; $wsFile = 'files\workshop-sync.ps1'
@@ -154,6 +154,15 @@ function Hide-PublicKeys([string]$s) {
 $hostRe = '(?i)(?<![A-Za-z0-9.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|gg|xyz|dev|app|me|co|uk|de|tv|info|biz|cloud|site|online|host|eu|us|ca|fr|nl|ru|cn|jp|ly|to|sh|gl|link|page|live|ovh|cc|ws|club|games)(?![A-Za-z0-9-])'
 $appKey = if ($AppKeyFile -and [IO.File]::ReadAllText($AppKeyFile) -match '(?<![A-Za-z0-9+/])([A-Za-z0-9+/]{512})(?![A-Za-z0-9+/])') { $Matches[1] } else { '' }
 $signed = 'files\pack.signed', 'files\tested.signed'; $class = @{}; foreach ($k in $rel.Keys) { $class[$k] = Get-Class $k (Get-FileHash -LiteralPath $rel[$k].FullName).Hash $pins }
+# The app's own version, such as 1.0.1.0, has three dots like an address. It may stand in the app, and only where Windows and .NET keep it: behind the words FileVersion, ProductVersion and
+# Assembly Version of its version block, and once as the attribute with nothing but that text in it. It has to be the one Windows reads there, and to end in .0. Everywhere else it is an address
+$appVersion = if ($rel[$exeIs]) { "$([Diagnostics.FileVersionInfo]::GetVersionInfo($rel[$exeIs].FullName).FileVersion)" } else { '' }; if ($appVersion -notmatch '\A[1-9]\d?(\.\d{1,3}){2}\.0\z') { $appVersion = '' }
+function Test-OwnVersion([string]$k, [string]$s, $m, [int]$scale) {
+    if ($k -ne $exeIs -or -not $appVersion -or $m.Value -cne $appVersion) { return $false }
+    $before = $s.Substring([Math]::Max(0, $m.Index - 24), [Math]::Min(24, $m.Index)); $after = $s.Substring($m.Index + $m.Length, [Math]::Min(2, $s.Length - $m.Index - $m.Length))
+    if ($scale -eq 2) { return $before -cmatch '\0(FileVersion|ProductVersion|Assembly Version)\0{1,3}\z' -or $before -cmatch '[\x01](FileVersion|ProductVersion|Assembly Version)\0{1,3}\z' }
+    $before.EndsWith("$([char]1)$([char]0)$([char]$m.Length)", [StringComparison]::Ordinal) -and $after -ceq "$([char]0)$([char]0)"
+}
 $pyFiles = "$PutIn\Rykers\mounter\python\files.txt"; $pyList = if ($class[$pyFiles] -eq 'python') { (Get-FileHash -LiteralPath $rel[$pyFiles].FullName).Hash.ToLowerInvariant() } else { '' }
 $found = @{}  # id -> list of "file line/byte"
 function Hit([string]$id, [string]$where) { if (-not $found[$id]) { $found[$id] = New-Object Collections.ArrayList }; [void]$found[$id].Add($where); if ($script:mine) { [void]$script:mine.Add(@($id, $where)) } }
@@ -183,7 +192,7 @@ foreach ($k in ($rel.Keys | Sort-Object)) {
             if (@($o | Where-Object { $_ -gt 255 })) { continue }
             $fine = $m.Value -eq '1.0.2.1' -or ($k -eq $exeIs -and $m.Value -eq '1.0.0.0') -or $o[0] -in 0, 10, 127 -or $o[0] -ge 224 -or ($o[0] -eq 192 -and $o[1] -eq 168) -or ($o[0] -eq 172 -and $o[1] -ge 16 -and $o[1] -le 31) -or ($o[0] -eq 169 -and $o[1] -eq 254) -or
                 ($o[0] -eq 192 -and $o[1] -eq 0 -and $o[2] -eq 2) -or ($o[0] -eq 198 -and $o[1] -eq 51 -and $o[2] -eq 100) -or ($o[0] -eq 203 -and $o[1] -eq 0 -and $o[2] -eq 113) -or ($o[0] -eq 100 -and $o[1] -ge 64 -and $o[1] -le 127)
-            if (-not $fine) { Hit 'ips' "$(Where-At $k $s $m.Index $v.scale) (a public IP address)" }
+            if (-not $fine -and -not (Test-OwnVersion $k $s $m $v.scale)) { Hit 'ips' "$(Where-At $k $s $m.Index $v.scale) (a public IP address)" }
         }
         foreach ($x in $oldRes) {
             if ($k -eq 'files\CREDITS.md' -or ($x.names -and $class[$k] -in 'sandbox', 'mounter')) { continue }
@@ -231,7 +240,7 @@ else {
         if ($n -gt 3 -and $x -match '^file=([0-9A-F]{64}) (.+)$') { $has[$Matches[2]] = $Matches[1] } else { $wrong += "line $n is something else" } }
     $wrong += @($rel.Keys | Where-Object { $_ -notin $signed -and $has[$_] -ne (Get-FileHash -LiteralPath $rel[$_].FullName).Hash } | ForEach-Object { "$_ isn't in it as it is" }) + @($has.Keys | Where-Object { -not $rel[$_] } | ForEach-Object { "$_ is in the list only" })
     Ck (-not $wrong) 'signed' "files\pack.signed is the owner's and names exactly these files ($($has.Count))$(Short $wrong 3)"
-    $l = Read-Signed 'files\tested.signed' 'tested list'; $wrong = @(if ($why) { $why }) + @($l.TrimEnd("`n") -split "`n" | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^(serial=\d+|runner=[\d.]+|(vicehook|kerosene)=[0-9A-F]{64} [\w.-]+)$' } | ForEach-Object { 'a line is something else' })
+    $l = Read-Signed 'files\tested.signed' 'tested list'; $wrong = @(if ($why) { $why }) + @($l.TrimEnd("`n") -split "`n" | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^(serial=\d+|(runner|rdna)=[\d.]+|maps(rdna)?=(\*|[\d.]+)|(vicehook|kerosene)=[0-9A-F]{64} [\w.-]+)$' } | ForEach-Object { 'a line is something else' })
     Ck (-not $wrong) 'signed' "files\tested.signed is the owner's: versions and nothing else$(Short $wrong 3)"
 }
 
@@ -384,14 +393,14 @@ function KerSame { Same (Get-Ker $mods) $ker0 }
 $l = @('-Launcher', "$T\launcher")
 
 Stage 'no kerosene' ''; $l = @('-Launcher', "$T\launcher"); $before = Tale $mods
-Go 'install.ps1' $l; Ck ($code -eq 1 -and $out -match 'IT DID NOT WORK' -and $out -notmatch 'IT WORKED' -and $out -match 'needs Kerosene' -and $out -match 'Kerosene tab' -and (Same (Tale $mods) $before) -and -not (Backups)) 'install' 'no Kerosene: stops, says where to get it, changes nothing, copies nothing'
+Go 'install.ps1' $l; Ck ($code -eq 1 -and $out -match 'IT DID NOT WORK' -and $out -notmatch 'IT WORKED' -and $out -match 'needs Kerosene' -and $out -match 'Americas Launcher: open Mods' -and (Same (Tale $mods) $before) -and -not (Backups)) 'install' 'no Kerosene: stops, says where to get it, changes nothing, copies nothing'
 Set-Kerosene $mods '0.9.0'; $before = Tale $mods
 Go 'install.ps1' $l; Ck ($code -eq 1 -and $out -match '0\.9\.0' -and $out -match 'or newer' -and (Same (Tale $mods) $before)) 'install' 'Kerosene too old: stops and says which one it needs, changes nothing'
 Remove-Item -LiteralPath "$mods\ViceHook.dll"; Set-Kerosene $mods '0.11.0-alpha' -NoViceHook; Remove-Item -LiteralPath "$mods\ViceHook.dll" -ErrorAction SilentlyContinue; $before = Tale $mods
 Go 'install.ps1' $l; Ck ($code -eq 1 -and $out -match 'ViceHook' -and (Same (Tale $mods) $before)) 'install' 'Kerosene without ViceHook: stops, changes nothing'
 Set-Kerosene $mods ''; $before = Tale $mods
 Go 'install.ps1' $l; Ck ($code -eq 1 -and $out -match "can't tell which version" -and (Same (Tale $mods) $before)) 'install' "Kerosene of a version it can't read, and no YES: stops, changes nothing"
-Set-Kerosene $mods '0.13.0-alpha'; $ker0 = Get-Ker $mods; $before = Tale $mods
+Set-Kerosene $mods '0.99.0-alpha'; $ker0 = Get-Ker $mods; $before = Tale $mods
 Go 'install.ps1' $l; Ck ($code -eq 0 -and $out -match 'newer than' -and (Whole $mods) -and (KerSame) -and (Copied)) 'install' 'a newer Kerosene: says so, the mod goes in, Kerosene untouched'
 Start-Sleep 1; Go 'goback.ps1' @('-NoSaves'); Ck ($code -eq 0 -and (Same (Tale $mods) $before) -and (KerSame)) 'goback' 'GO BACK: the mod is out, Kerosene and the other mod stay exactly as they were'
 

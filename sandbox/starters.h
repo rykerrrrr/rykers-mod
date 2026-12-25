@@ -108,7 +108,9 @@ void once() {  // the first time the dupes are looked for
     WIN32_FIND_DATAW x;
     const HANDLE h = FindFirstFileW((buildsDir() + L"*.txt*").c_str(), &x);  // also what was thrown away: whoever has made some needs none
     const bool has_ = h != INVALID_HANDLE_VALUE;
+    const DWORD why = GetLastError();
     if (has_) FindClose(h);
+    else if (why != ERROR_FILE_NOT_FOUND && why != ERROR_PATH_NOT_FOUND) return logf("dupes: the folder can't be looked into just now (%lu): no starter dupes", why);  // there may be some of the player's
     int n = 0;
     for (const Starter& s : kAll) {
         if (has_) break;
@@ -119,7 +121,7 @@ void once() {  // the first time the dupes are looked for
         else logf("dupes: the starter %s can't be read back", s.name);
     }
     if (n) logf("dupes: %d starter dupes are in Rykers\\builds", n);
-    if (FILE* const f = has_ || n ? file(L"Rykers\\starters.txt", L"wb") : nullptr) fprintf(f, "given=%d\n", n), fclose(f);  // a folder that can't be written to: again next time
+    if (has_ || n) keepf(L"Rykers\\starters.txt", "given=%d\n", n);  // a folder that can't be written to: again next time
 }
 }  // namespace starters
 std::string howTo(const Dupe& d) {  // dupes.h: once it stands there

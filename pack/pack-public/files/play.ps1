@@ -22,7 +22,9 @@ function Get-Newer {  # what the helper wrote down last time: also for somebody 
 try {
     if (Test-GameRuns) { throw 'The game is already running.' }
     Repair-Saves  # before anything can stop here: whoever took the mod out starts the game from the launcher next
-    $beside = [bool]$Mods; $Mods = if ($beside) { Get-ModsFolder $Mods } else { Join-Path $Larp 'mods' }  # beside: vodka.exe was dragged onto PLAY
+    $beside = [bool]$Mods; $Mods = if ($beside) { Get-ModsFolder $Mods } else { Get-UsualMods }  # beside: vodka.exe was dragged onto PLAY
+    if (-not $Mods) { $Mods = Join-Path $Larp 'mods' }
+    if (-not $beside -and [IO.Path]::GetFullPath($Mods) -notin [IO.Path]::GetFullPath((Join-Path $Larp 'mods')), [IO.Path]::GetFullPath((Join-Path $AtLauncher 'sources\vodka\target\release\mods'))) { $beside = $true }  # a Vodka that the launcher downloaded: the launcher starts it
     # only looked at here: the INSTALL that is at it may still be running in another window. Notes that can't be read just now are no reason not to play
     $cut = $false; try { $cut = [bool]@(Get-Before (Join-Path $Docs 'GTA6 mod backups') $mods | Where-Object { $_.state -eq 'going' }) } catch { }
     if ($cut) { throw 'An INSTALL or update is still at work in another window, or was cut off halfway. If there is such a window, wait until it is done. If not, start 1 INSTALL Rykers Mod again: that puts it right. Then start PLAY again.' }
@@ -38,6 +40,7 @@ try {
     if (-not $beside -and $root -match '\A[A-Za-z]:[\\/]') { foreach ($k in $keep) { if (-not [Environment]::GetEnvironmentVariable($k)) { [Environment]::SetEnvironmentVariable($k, (Join-Path $root $(if ($k -like '*DATA*') { 'data' } else { 'cache' }))) } } }
     $null = Copy-Saves 'before playing'
     if ($beside) {
+        if ($Check) { "would leave the start to the launcher, with $Mods"; return }
         Start-Workshop '-Game', ($Game -join ','); Get-Newer
         Write-Host 'Your saves are copied. Now start the game the way you always do. Leave this window open while you play, for the Workshop.'; return
     }

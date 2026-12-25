@@ -15,7 +15,7 @@ param([string]$Root,                          # the code: sandbox\ and addon\ wi
     [string]$Label = 'alpha',                 # the release is <kModVersion>-<Label>, e.g. 0.10.0-alpha; '' for none. In words it is Early Access Alpha
     [string]$Name,                            # empty: Rykers Mod <version> alpha
     [string]$Owner,                           # the public repo's account, for READ ME FIRST; empty: <OWNER> stays in it and the check fails
-    [string]$KeroseneMin = '0.11.0-alpha', [string]$KeroseneTested = '0.11.0-alpha',
+    [string]$KeroseneMin = '0.11.0-alpha', [string]$KeroseneTested = '0.14.5-alpha',
     [string]$WordsFile, [string[]]$Names = @(), [string]$UpdateKeyFile, [string]$Keys, [string[]]$AllowEmail = @(),  # for check-public-pack.ps1
     [ValidateSet('soon', 'on', 'off')][string]$Coop = 'soon',  # playing together: soon (the first public version), on, off. Picks the build and the texts
     [string]$App,                             # Rykers Mod.exe as app\build.ps1 made it; empty: <Root>\app\out\public\Rykers Mod.exe

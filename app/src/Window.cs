@@ -176,10 +176,7 @@ sealed class MainWindow : Window {
         var top = new Grid { Margin = new Thickness(0, 0, 0, 14) }; foreach (var w in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) top.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
         var pic = new Image { Source = Small, Width = 40, Height = 40, Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Top }; RenderOptions.SetBitmapScalingMode(pic, BitmapScalingMode.HighQuality); AutomationProperties.SetName(pic, "");
         var t = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; t.Children.Add(T("Rykers Mod", 18, Light, true)); t.Children.Add(T(edition.Title + (now != null && now.Pack != null && now.Pack.Version != null ? " " + now.Pack.Version : ""), 13, Dim)); Grid.SetColumn(t, 1);
-        top.Children.Add(pic); top.Children.Add(t); if (help) { var h = Btn("Help", () => Read("Help", Help())); h.Margin = new Thickness(12, 0, 0, 0); h.VerticalAlignment = VerticalAlignment.Top; var right = new StackPanel { Orientation = Orientation.Horizontal }; if (edition.Name == "public") { var c = Btn("Buy me a coffee", () => Shell.Open(p, Coffee), false, "Buy me a coffee. Opens a web page"); c.Margin = new Thickness(12, 0, 0, 0); c.VerticalAlignment = VerticalAlignment.Top; right.Children.Add(c); foreach (int i in new[] { 0, 1 }) top.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); top.SizeChanged += (o, e) => {  // a narrow window: the coffee goes under Help, or the name would stand there letter by letter
-                bool narrow = top.ActualWidth < 440; if (narrow == top.Children.Contains(c)) return;
-                (narrow ? (Panel)right : top).Children.Remove(c); if (narrow) { Grid.SetRow(c, 1); Grid.SetColumnSpan(c, 3); c.HorizontalAlignment = HorizontalAlignment.Right; top.Children.Add(c); } else right.Children.Insert(0, c); };
-            } right.Children.Add(h); Grid.SetColumn(right, 2); top.Children.Add(right); } return top;
+        top.Children.Add(pic); top.Children.Add(t); if (help) { var h = Btn("Help", () => Read("Help", Help())); h.Margin = new Thickness(12, 0, 0, 0); h.VerticalAlignment = VerticalAlignment.Top; var right = new StackPanel { Orientation = Orientation.Horizontal }; right.Children.Add(h); Grid.SetColumn(right, 2); top.Children.Add(right); } return top;
     }
     static void Live(UIElement e) { AutomationProperties.SetLiveSetting(e, AutomationLiveSetting.Polite); }
     static void Tell(FrameworkElement e) { if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged)) { AutomationPeer a = UIElementAutomationPeer.CreatePeerForElement(e); if (a != null) a.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged); } }  // a screen reader says it aloud
@@ -191,12 +188,14 @@ sealed class MainWindow : Window {
 #endif
     void ShowLooking() { var all = new StackPanel(); all.Children.Add(Head_()); var t = T("Looking...", 24, Light, true); Live(t); all.Children.Add(t); Show(all, null, null); }
 
-    public const string Keys = "In the game: load your story and walk. Sandbox starts by itself. Hold Q for the menu.", Maps = "Maps need DLSS, FSR or XeSS: turn one on in the game's graphics settings.", Coffee = "https://buymeacoffee.com/rykerhyena";
+    public const string Keys = "In the game: load your story and walk. Sandbox starts by itself. Hold Q for the menu.", Maps = "Maps need DLSS, FSR or XeSS: turn one on in the game's graphics settings.";
     // French keyboards (AZERTY): who walks with Z Q S D there has the menu on A, as the mod reads it from Vodka's own keys (sandbox\playkeys.h)
     public const string OnFrench = "French keyboard? If you walk with Z Q S D (Vodka, F10), hold A for the menu, not Q.";
     [System.Runtime.InteropServices.DllImport("user32")] static extern uint MapVirtualKeyEx(uint code, uint how, IntPtr layout); [System.Runtime.InteropServices.DllImport("user32")] static extern IntPtr GetKeyboardLayout(uint thread);
     internal static bool French = MapVirtualKeyEx(0x10, 1, GetKeyboardLayout(0)) == 'A';  // the key beside Tab says A
     static string KeysHere { get { return Keys + (French ? "\n" + OnFrench : ""); } }
+    internal static string OpenNext(string name) { return "This app also starts your game. Next time, open " + (name == null ? "it again" : name + " in the folder you unzipped") + " and press Play."; }  // name: what its file is called now, also when Windows didn't let it change that
+    internal const string NewName = "This app's file is called " + Pack.Later + " now. Next time, open " + Pack.Later + " in the folder you unzipped."; bool renamed;  // after a Play or Fix that renamed it
     TextBlock waited;  // how long the game has been loading
     static string Waited(DateTime since) {
         int s = Math.Max(0, (int)(DateTime.Now - since).TotalSeconds); return "Loading for " + (s < 60 ? s + " seconds." : s / 60 + " min " + s % 60 + " s.") + (s < 600 ? "" : " That's unusually long. Is nothing moving at all? Then close the game, press Fix, and try again.");
@@ -204,15 +203,17 @@ sealed class MainWindow : Window {
     string Again { get { return sent == Work.InLauncher && !TryOut ? "Open your launcher again" : "Play"; } }
     void Free() { held.Reset(); if (back != null || job != null || sent == "" || big == null || big.IsEnabled) return; big.IsEnabled = true; ((TextBlock)big.Content).Text = Again; AutomationProperties.SetName(big, Again); }
     bool checks, removed; string won = "";  // won: the version that was just put in. Then big green words say so, and what to press next, until something else is pressed
-    static readonly System.Text.RegularExpressions.Regex Plain = new System.Text.RegularExpressions.Regex(@"\A(Rykers Mod|Version) [\d.]+ (is installed\.( Press Play\.| It still needs .*?\(look for Kerosene\)\.)?|was installed already\. Nothing had to be changed\.)");  // what the big words say already
+    static readonly System.Text.RegularExpressions.Regex Plain = new System.Text.RegularExpressions.Regex(@"\A(Rykers Mod|Version) [\d.]+ (is installed\.( Press Play\.| It still needs .*?(\(look for Kerosene\)|ViceHook comes with it)\.)?|was installed already\. Nothing had to be changed\.)");  // what the big words say already
     internal void Home() {
-        shown = Face(now); bool playing = now.GameRuns && now.Next == Step.Play, gone = removed && now.Have == null && now.Next == Step.Install && !now.Stuck, busy = job != null, after = !busy && sent != "" && !now.GameRuns && !now.Busy, wait = busy || after && held.IsRunning, did = won != "" && now.Have != null && (now.Next == Step.Play || now.Has("parts")) && !busy && !after && !now.GameRuns && !now.Busy && !saidBad; big = null; waited = null;  // busy: Play is at work, the only work that shows on this page
+        shown = Face(now); bool playing = now.GameRuns && now.Next == Step.Play, gone = removed && now.Have == null && now.Next == Step.Install && !now.Stuck, busy = job != null, after = !busy && sent != "" && !now.GameRuns && !now.Busy, wait = busy || after && held.IsRunning, did = won != "" && now.Have != null && (now.Next == Step.Play || now.Has("parts")) && !busy && !after && !now.GameRuns && !now.Busy && !saidBad; big = null; waited = null; Button which = null;  // busy: Play is at work, the only work that shows on this page
         var all = new StackPanel(); all.Children.Add(Head_(!busy));
         var head = T(busy ? "One moment" : after ? TryOut ? TryOutText : sent : gone ? "Rykers Mod is removed" : did ? "\u2713  It worked. Rykers Mod " + won + " is installed." : now.Head, did ? 32 : 26, did ? Yes : Light, true); Live(head); AutomationProperties.SetHeadingLevel(head, AutomationHeadingLevel.Level1); all.Children.Add(head);
-        var sub = T(busy ? step : after ? TryOut ? "Nothing in this copy touches your real game, mods or saves." : sent == Work.Starting ? "Don't close anything. For a minute or longer you may see nothing, or only black." : sent == Work.InLauncher ? "Your saves are copied and the mod is installed. The game starts from there." : "I found no launcher on this PC. Your saves are copied and the mod is installed." : gone ? "You can delete the folder of this app now. The copies of your saves stay in Documents, GTA6 save backups. Want it back later? Press Install again." : did ? now.Next == Step.Play ? "Now press Play, the big button below." : "One more step. " + now.Sub : now.Sub, did ? 20 : 16, did ? Light : Dim); sub.Margin = new Thickness(0, 2, 0, 12); all.Children.Add(sub); if (busy) { stepText = sub; Live(sub); }
+        var sub = T(busy ? step : after ? TryOut ? "Nothing in this copy touches your real game, mods or saves." : sent == Work.Starting ? "Don't close anything. For a minute or longer you may see nothing, or only black." : sent == Work.InLauncher ? "Your saves are copied and the mod is installed. The game starts from there." + (now.Rdna && now.Other != null ? " Start Vodka-RDNA there, not Vodka." : "") : "I found no launcher for your Vodka on this PC. Your saves are copied and the mod is installed." : gone ? "You can delete the folder of this app now. The copies of your saves stay in Documents, GTA6 save backups. Want it back later? Press Install again." : did ? now.Next == Step.Play ? "Now press Play, the big button below." : "One more step. " + now.Sub : now.Sub, did ? 20 : 16, did ? Light : Dim); sub.Margin = new Thickness(0, 2, 0, 12); all.Children.Add(sub); if (busy) { stepText = sub; Live(sub); }
+        TextBlock next = null; if (did || renamed && !busy) { next = T(did ? OpenNext(now.Pack.Called) : NewName, 16, Light); next.Margin = new Thickness(0, 0, 0, 12); Live(next); all.Children.Add(next); }  // else people take this app for an installer only
         if (playing && !after && now.Loading != null) { waited = T(Waited(now.Loading.Value), 16, Light); waited.Margin = new Thickness(0, 0, 0, 12); all.Children.Add(waited); }
         string rest = did ? Plain.Replace(said, "").Trim() : said;
-        if (did && rest == "") Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => Tell(head)));
+        if (!did && next != null) Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => Tell(next)));
+        if (did && rest == "") Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => { Tell(head); if (next != null) Tell(next); }));
         if (rest != "") { var t = T(rest, 16, saidBad ? No : saidLook ? Care : Yes); t.Margin = new Thickness(0, 0, 0, 12); Live(t); all.Children.Add(t); Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => Tell(t))); }
         if (Reports && !busy && !after) {
             DateTime? crash = RykersReport.Facts.CrashAt(ReportFrom()); bool fell = crash.HasValue && crash > DateTime.Now.AddDays(-1) && memory["crash"] != "" + crash.Value.Ticks && !now.GameRuns;
@@ -223,11 +224,14 @@ sealed class MainWindow : Window {
             }
         }
         if (busy || after || !playing && !now.Stuck && !gone) { string word = wait ? doing : after ? Again : now.Word; big = Btn(word, after ? Play : (Action)Big, true, busy || after ? word : word + ". " + now.Head); big.IsEnabled = !wait; big.IsDefault = true; big.HorizontalAlignment = HorizontalAlignment.Stretch; all.Children.Add(big); }
+        if (now.Which && now.Pack.Trouble == null && !busy && !after && !playing) foreach (bool amds in new[] { false, true }) {  // two of the same size: neither is the app's advice
+            string mine = amds == now.Rdna ? now.Mods : now.OtherMods, called = amds ? Rdna.Name : "Vodka"; var b = Btn(called, () => Take(mine, called), true, called + ". This is the one I play with"); b.HorizontalAlignment = HorizontalAlignment.Stretch; b.Margin = new Thickness(0, 0, 0, 10); all.Children.Add(b); if (!amds) which = b;
+        }
         if (now.Next == Step.Play && now.Have != null && !now.Busy) { var t = T(KeysHere + (now.NoMaps == "" ? "\n" + Maps : ""), 15, Light); all.Children.Add(new Border { Child = t, Background = Contrast ? null : Panel_, CornerRadius = new CornerRadius(4), Padding = new Thickness(12, 6, 12, 7), Margin = new Thickness(0, 9, 0, 0) }); }
         bool fine = now.Have != null && now.Rows.All(r => r.Mark == Mark.Yes || r.Mark == Mark.Info);
         if (fine) { var c = Btn("\u2713  All " + now.Rows.Count + " checks are fine. " + (checks ? "Hide them" : "Show them"), () => { checks = !checks; Home(); }, false, "All " + now.Rows.Count + " checks are fine. " + (checks ? "Hide them" : "Show them")); c.HorizontalAlignment = HorizontalAlignment.Left; c.Margin = new Thickness(0, 12, 0, 0); all.Children.Add(c); }
         if (!fine || checks) { var list = new StackPanel { Margin = new Thickness(0, 12, 0, 4) }; foreach (Row r in now.Rows) list.Children.Add(Line(r)); all.Children.Add(list); }
-        var wrong = now.Problems.Where(x => !(x.Id == "pack" && now.Have == null) && !(x.Id == "parts" && now.Sub.StartsWith(x.Text))).ToList();
+        var wrong = now.Problems.Where(x => !(x.Id == "pack" && now.Have == null) && !((x.Id == "parts" || x.Id == "missed") && now.Sub.StartsWith(x.Text)) && !(x.Id == "which" && now.Which) && !(x.Id == "maps" && now.NoMaps != "" && now.Sub.Contains(now.NoMaps))).ToList();
         if (wrong.Count > 0) {
             var t = T(now.Next == Step.Play || !wrong.Any(x => x.Mine) && now.Next != Step.Fix ? "Good to know" : "What is wrong", 16, Light, true); t.Margin = new Thickness(0, 10, 0, 4); AutomationProperties.SetHeadingLevel(t, AutomationHeadingLevel.Level2); all.Children.Add(t);
             foreach (Problem x in wrong) { var q = T(x.Text, 15, Light); q.Margin = new Thickness(0, 0, 0, 6); all.Children.Add(q); }
@@ -236,8 +240,10 @@ sealed class MainWindow : Window {
         if (busy) { add("Stop", StopIt); all.Children.Add(small); head.Focusable = true; head.FocusVisualStyle = null; Show(WithStory(all), null, head); return; }
         if (gone) add("Install again", () => Do("Installing", w => w.Install()));
         if (now.Have != null && now.Next != Step.Play && now.CanPlay && !after) add(parts ? "Play without the mod" : "Play anyway", PlayAnyway);
-        if (now.Word != "Find vodka.exe" && (now.Rows.Any(r => r.Button == "folder") || now.Problems.Any(x => x.Button == "folder"))) add("Find vodka.exe", Choose);
-        if (now.Word != "Open launcher" && !now.Stuck && (parts || now.NotTested)) add("Open launcher", OpenLauncher);
+        if (now.Word != "Find vodka.exe" && (now.Rows.Any(r => r.Button == "folder") || now.Problems.Any(x => x.Button == "folder") || parts)) add("Find vodka.exe", Choose);
+        if (now.Other != null && !now.Which && free) add("Use " + now.Other, () => Take(now.OtherMods, now.Other));
+        if (now.Has("vodkas") || now.Has("which") && !now.Which) add("Keep this Vodka", () => { work_.Looker.Pick(now.Mods); Say_("Good. I remember that this is the Vodka you play with."); Refresh(); });
+        if (now.Word != "Open launcher" && !now.Stuck && (parts && now.ByLauncher || now.NotTested || now.Has("missed"))) add("Open launcher", OpenLauncher);
         if (p.Page != "" && (now.NotTested || now.Pack.Trouble != null || now.Offline)) add("Open download page", () => Shell.Open(p, p.Page));
         if (now.Have != null && (now.Next != Step.Fix || after) && free) add("Fix", Fix_);
         if (now.CanGoBack && now.Have != null && free) add("Undo last update", () => Ask("Undo the last update?", "The mod becomes what it was before the last install or update. Your saves are copied first and stay as they are.", "Undo it", () => Do("Undoing the last update", w => w.GoBack())));
@@ -248,7 +254,7 @@ sealed class MainWindow : Window {
         if (movie.Has) add("Background video: " + (movie.On ? "on" : "off"), () => { movie.On = !movie.On; Home(); Move(); });
         if ((now.Have != null || now.Strays.Count > 0) && !now.Busy) add("Remove", () => Ask("Take Rykers Mod out?", "Your saves and everything you built stay. Want it back later? Press Install again.", "Remove", () => Do("Removing", w => w.Remove())));
         all.Children.Add(small);
-        if (wait) { head.Focusable = true; head.FocusVisualStyle = null; } Show(WithStory(all), null, wait ? (UIElement)head : big);
+        if (wait) { head.Focusable = true; head.FocusVisualStyle = null; } Show(WithStory(all), null, wait ? (UIElement)head : big ?? which);
     }
     Border Line(Row r) {
         string word = r.Mark == Mark.Yes ? "yes" : r.Mark == Mark.Care ? "look here" : r.Mark == Mark.Info ? "not yet" : "no";
@@ -284,7 +290,7 @@ sealed class MainWindow : Window {
     }
     // Report a bug, public edition: the window of ReportWindow.cs. Nothing is sent from it. The other edition has its own way
     string failed; bool Reports { get { return edition.Name == "public"; } }
-    RykersReport.Where ReportFrom() { return new RykersReport.Where { Mods = now.Mods, Larp = p.Larp, Launcher = p.Launcher, Desktop = Path.Combine(p.Docs, @"..\Desktop"), Edition = edition.Name, Hook = now.HookText, Menu = now.MenuText, Runner = now.RunnerVersion, AppErrors = failed == null ? null : new[] { failed } }; }
+    internal RykersReport.Where ReportFrom() { return new RykersReport.Where { Mods = now.Mods, Larp = p.Larp, Launcher = p.Launcher, Data = p.DataPlaces().ToArray(), Desktop = Path.Combine(p.Docs, @"..\Desktop"), Edition = edition.Name, Hook = now.HookText, Menu = now.MenuText, Runner = now.RunnerVersion, Called = now.Rdna ? Rdna.Name : "Vodka", AppErrors = failed == null ? null : new[] { failed } }; }
     void ReportBug() {
         var from = ReportFrom(); log.Add("Report a bug is open. Nothing is sent from it: you post the text yourself, or you don't.");
 #if TEST
@@ -306,7 +312,8 @@ sealed class MainWindow : Window {
 
     // ---- What the buttons do ----
     void Big() {
-        if (now.Next == Step.Install) { if (now.Mods == null) { Choose(); return; } Do("Installing", w => w.Install()); }
+        if (now.Word == Looker.Find) Choose();
+        else if (now.Next == Step.Install) Do("Installing", w => w.Install());
         else if (now.Next == Step.Update) Do("Updating", w => w.Update());
         else if (now.Next == Step.Fix) Fix_();
         else if (now.NotTested && !now.Tried) TryIt();
@@ -317,6 +324,7 @@ sealed class MainWindow : Window {
         if (f.Launcher) {
             bool open; try { open = w.OpenLauncher(); } catch (Win32Exception) { open = false; }
             if (open) return did + "Your launcher is open. Install " + f.Need + " there (look for Kerosene), then come back here.";
+            if (f.Dead) { w.Talk.Bad = true; return did + "Kerosene has to be installed in your launcher, and I can't find that. Press Open launcher and show me where it is."; }
             w.Talk.Bad = true; return did + f.Need + (f.Need.Contains(" and ") ? " are" : " is") + " missing, and I can't find your launcher. Press Open launcher and show me where it is.";
         }
         if (f.OnlyNew) { w.Talk.Warn = true; return did + "All files of Rykers Mod are fine. Only your Vodka or your mod loader isn't tested yet: look for a newer Rykers Mod." + w.Looker.Look(null).NoMaps; }
@@ -337,7 +345,7 @@ sealed class MainWindow : Window {
     Action answer;  // a question is open that work waits for: the answer is no
     void Do(string what, Func<Work, string> act, string word = "") {
         if (job != null) return;
-        log.More(what + ": a button was pressed.", By()); Say_(""); removed = false; won = ""; Started.Reset(); held.Reset(); sent = ""; doing = word; step = word == "" ? "" : "Copying your saves..."; done = -1; var j = job = new Job(); turned.Restart(); if (what == "Updating") movie.Let(); Move();  // an update may bring other files for it
+        log.More(what + ": a button was pressed.", By()); Say_(""); removed = renamed = false; won = ""; Started.Reset(); held.Reset(); sent = ""; doing = word; step = word == "" ? "" : "Copying your saves..."; done = -1; var j = job = new Job(); turned.Restart(); if (what == "Updating") movie.Let(); Move();  // an update may bring other files for it
         Action<string> show = s => { if (word != "" && s == null) Home(); else ShowWork(what, s); };
         Action<Action> ui = a => Dispatcher.BeginInvoke(a);
         j.Say = s => ui(() => { step = s; done = -1; if (stepText != null) { stepText.Text = s; Tell(stepText); } if (bar != null) bar.IsIndeterminate = true; });
@@ -354,25 +362,26 @@ sealed class MainWindow : Window {
             job = null; stepText = null; bar = null; answer = null; turned.Restart(); if (what == "Updating") movie.Again();
             failed = t.IsFaulted && !j.Cancel.IsCancellationRequested ? what + ": " + Say.Why(t.Exception.GetBaseException()) : null;
             if (t.IsFaulted) Say_(Say.Why(t.Exception.GetBaseException()), true); else if (word != "") { sent = t.Result; held.Restart(); } else Say_(t.Result, j.Bad, j.Warn);
-            removed = what == "Removing" && !t.IsFaulted; won = !t.IsFaulted && !j.Bad ? System.Text.RegularExpressions.Regex.Match(t.Result, @"\A(?:Rykers Mod|Version) (\d+\.\d+\.\d+) (?:is|was) installed").Groups[1].Value : "";
+            renamed = j.Renamed; removed = what == "Removing" && !t.IsFaulted; won = !t.IsFaulted && !j.Bad ? System.Text.RegularExpressions.Regex.Match(t.Result, @"\A(?:Rykers Mod|Version) (\d+\.\d+\.\d+) (?:is|was) installed").Groups[1].Value : "";
             if (sent == Work.Starting) Started.Restart();
             if (closing) { Close(); return; }
             Refresh();
         }, TaskScheduler.FromCurrentSynchronizationContext());
     }
     public const string NoSaves_ = "I found no saves", NoSavesText = "Never played yet? Press Go on. Played before? Press Stop and ask us: I looked in every place I know, and they aren't there.";
+    void Take(string mods, string called) { work_.Looker.Pick(mods); Say_("Good. From now on this app looks after " + called + ". In the other one nothing was changed."); Refresh(); }
     void Choose() {  // a file, not a folder: vodka.exe is easy to know, and the folder follows from it
-        var d = new Microsoft.Win32.OpenFileDialog { Title = "Pick the file vodka.exe", Filter = "Vodka (vodka.exe)|vodka.exe;larp.exe", CheckFileExists = true };
+        var d = new Microsoft.Win32.OpenFileDialog { Title = "Pick the file vodka.exe", Filter = "Vodka (vodka.exe)|vodka.exe;larp.exe", CheckFileExists = true }; if (now != null && now.Guess != null) d.InitialDirectory = now.Guess;
         if (d.ShowDialog(this) != true) return;
-        try { memory["mods"] = Looker.FromPick(d.FileName); Say_("Thank you. I found your game."); } catch (Stop e) { Say_(e.Message, true); }
+        try { work_.Looker.Pick(Looker.FromPick(d.FileName)); Say_("Thank you. I found your game."); } catch (Stop e) { Say_(e.Message, true); }
         Refresh();
     }
-    void Opened() { Say_("Your launcher is open." + (now.Has("parts") ? " Look for Kerosene there and install it, then come back here." : "")); Home(); }
+    void Opened() { Say_("Your launcher is open." + (now.Has("parts") && now.ByLauncher ? " Look for Kerosene there and install it, then come back here." : now.Has("missed") ? " Look for Kerosene there and install it. Then come back here and press Fix." : "")); Home(); }
     void OpenLauncher() {
         try { if (work_.OpenLauncher()) { Opened(); return; } } catch (Win32Exception) { }
         var d = new Microsoft.Win32.OpenFileDialog { Title = "Show me your launcher", Filter = "Launcher (*launcher*.exe)|*launcher*.exe", CheckFileExists = true };
         if (d.ShowDialog(this) != true) return;
-        memory["launcher"] = d.FileName; try { if (work_.OpenLauncher()) { Opened(); return; } Say_("That doesn't look like a launcher.", true); } catch (Win32Exception) { Say_("Windows couldn't open the launcher.", true); }
+        memory["launcher"] = d.FileName; try { if (work_.OpenLauncher()) { Opened(); return; } Say_(work_.NotThis(d.FileName), true); } catch (Win32Exception) { Say_("Windows couldn't open the launcher.", true); }
         Refresh();
     }
     void Paste_(string s, string done_) { try { Clipboard.SetText(s); Say_(done_); } catch (System.Runtime.InteropServices.COMException) { Say_("Another program holds the clipboard. Try again.", true); } }
@@ -397,7 +406,7 @@ sealed class MainWindow : Window {
     IEnumerable<string> Help() {
         string data_ = p.DataPlaces()[0]; if (Files.SameFolder(data_, Path.Combine(p.Larp, "data"))) data_ = "%LOCALAPPDATA%\\larp\\data";  // where the runner on this PC has them
         return new[] {
-            "# How to play", "Press Install, then Play. " + Keys, French ? OnFrench + " All keys: the menu, Options, Help." : "All keys: Q, Options, Help.", Maps + " They work with Vodka 0.8.1 only, for now.",
+            "# How to play", "Press Install, then Play. This app also starts your game: open it again each time you want to play. " + Keys, French ? OnFrench + " All keys: the menu, Options, Help." : "All keys: Q, Options, Help.", Maps + " They work with Vodka 0.8.1 only, for now.",
             "The game needs a minute or longer to start, and nothing may show in that time. Don't close anything: this window says when it is still loading.",
             "Play here uses the wide screen, resolution, window, HDR and frame rate you set for Vodka in Americas Launcher. Other settings there don't count here. Need them? Start the game from your launcher: the mod is there too.",
             "Black bars left and right? Turn on Ultrawide for Vodka in your launcher, then press Play again.",
@@ -416,11 +425,11 @@ sealed class MainWindow : Window {
             "Remove takes only the mod's own files out. Your saves and what you built stay.",
             "# What I never do", "I never download, replace or change the game, Vodka, ViceHook or Kerosene. If one of those is missing, I open the launcher that is on your PC already. I start nothing with Windows, need no administrator, and send nothing about you anywhere.",
             "# Without this app", "The folder \"If the app does not work\" in the download has the same as files to double-click. GO BACK TO THE VERSION BEFORE can also put your saves back, from the copies this app makes.",
-            "# For experts", "Windows shows a blue box for programs it doesn't know yet, and this one has no paid certificate. The page where you got the download shows the SHA-256 of the file, to compare. If your virus scanner stops it, leave the scanner on and tell us what it said." }.Concat(edition.Help);
+            "# For experts", "Windows shows a warning for programs it doesn't know yet, and this one has no paid certificate. Click More info, then Run anyway, but only if you got it from our page. The page where you got the download shows the SHA-256 of the file, to compare. If your virus scanner stops it, leave the scanner on and tell us what it said." }.Concat(edition.Help);
     }
 #if TEST
     [ThreadStatic] internal static bool TryOut; const string TryOutText = "This is the try-out copy. There is no game here. In the real app your game starts now.";  // the copy to click through by hand
-    internal void SetSent(Status s, string word, string head, bool wait) { now = s; doing = word; sent = head ?? ""; job = head == null ? new Job() : null; step = "Copying your saves..."; held.Reset(); if (wait) held.Start(); Home(); job = null; } internal void Free_() { Free(); } internal string Sent_ { get { return sent; } }
+    internal void SetSent(Status s, string word, string head, bool wait) { now = s; doing = word; sent = head ?? ""; job = head == null ? new Job() : null; step = "Copying your saves..."; held.Reset(); if (wait) held.Start(); Home(); job = null; } internal void Free_() { Free(); } internal string Sent_ { get { return sent; } } internal bool Renamed_ { set { renamed = value; } }
     [ThreadStatic] internal static double Letters = 0; internal static Color[] Shapes_ { get { return new[] { Back, Panel_, Edge, Sand, Ink, Light }.Select(b => ((SolidColorBrush)b).Color).ToArray(); } } internal string Said_ { get { return said; } } internal bool SaidBad_ { get { return saidBad; } } internal ScrollViewer Scroll_ { get { return scroll; } } internal Status Now_ { get { return now; } } internal void Turn(Status s) { var was = now; now = s; Turned(was, true); Home(); } internal void Removed_() { removed = true; Home(); } internal void Won_(Status s, string say, string v) { now = s; Say_(say); won = v; Home(); won = ""; } internal void SetWait(string what, string wait) { job = new Job(); ShowWork(what, wait); job = null; } internal void Report_() { ReportPage(""); }
     internal double LogHeight_ { get { return under.Visibility == Visibility.Visible ? text.ActualHeight : 0; } } internal double PageHigh_ { get { return page.DesiredSize.Height; } }
     internal string Double_() { turned.Reset(); Action press = () => fold.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); bool was = under.Visibility == Visibility.Visible; press(); press(); return was + " " + (under.Visibility == Visibility.Visible); }

@@ -6,6 +6,7 @@
 //   catalogue.json  the Workshop list, written by the helper (workshop-sync.ps1, outside the game) once the owner's signature fit
 //   status.txt      the helper's progress. It writes it every 2 seconds while it runs, so an old one means it isn't running
 //   installed.txt   what the helper put into the addons folder: id, version, fingerprint, and whether it has scripts
+//   kept.txt        an addon was updated or taken out, and files of the player's own were in it: the helper put them into another folder. Or it couldn't be taken out. Told once, then the note goes
 //   pics\<id>.png   pictures the helper fetched for the list
 //   (installed.txt is a copy: the one that counts is %LOCALAPPDATA%\RykersMod\workshop-installed.txt, beside the addons, so it outlives a new mods folder)
 //   wanted.txt      written here: what the player subscribed to, each with the version they said yes to, so nothing is ever updated silently
@@ -417,6 +418,20 @@ void reloadAddons() {
     addons::load();
     addons::show();
 }
+std::string titleOf(const std::string& id);
+void tellKept() {  // one plain sentence, once
+    Lines v;
+    if (linesOf(path(L"kept.txt"), "RYKERS WORKSHOP KEPT 1", &v) != GOOD || v.empty()) return;
+    std::set<std::string> kept, here;  // here: its folder couldn't be taken out, and stays where it is
+    bool sure = true;  // "all": an addon from before there was a note of what is ours, so perhaps nothing in it was changed
+    for (const auto& w : v) { const std::string how = w.size() > 1 ? w[1] : ""; (how == "here" ? here : kept).insert(w[0]); sure &= how == "mine" || how == "here"; }
+    if (!DeleteFileW(path(L"kept.txt").c_str())) return;  // the helper writes it just now: next time
+    const auto of = [](const std::set<std::string>& ids) { const std::string& id = *ids.begin(); return ids.size() > 1 ? std::to_string(ids.size()) + " Workshop addons" : find(id) && !(find(id)->spoilers && g_noSpoilers) ? titleOf(id) : std::string("a Workshop addon"); };
+    std::string s;
+    if (!kept.empty()) s = (sure ? "Your own files from " + of(kept) + " are kept" : "The old files of " + of(kept) + " are kept, in case some are yours") + ": see AppData\\Local\\RykersMod\\Your files from Workshop addons";
+    if (!here.empty()) s += (s.empty() ? "Couldn't take out " : ". Couldn't take out ") + of(here) + ": its folder is open in another program or locked. All of it is still there";
+    notify(s.c_str());
+}
 void refresh() {
     readList();
     readChoices();
@@ -562,7 +577,7 @@ std::string stateOf(const std::string& id, int* button) {  // for a row and the 
     if (n != g_now.end() && (n->second.state == "downloading" || n->second.state == "checking" || n->second.state == "waiting"))
         return n->second.state == "downloading" ? n->second.pct > 0 ? "Downloading " + std::to_string(n->second.pct) + "%" : std::string("Downloading") : n->second.state == "checking" ? "Checking" : "Waiting for the helper";
     if (n != g_now.end() && n->second.state == "failed" && g_wanted.count(id) && (h == g_have.end() || g_wanted[id] != h->second.version)) return (h == g_have.end() ? "Failed: " : "Update failed: ") + n->second.text;
-    if (h != g_have.end() && e && g_wanted.count(id) && e->version != h->second.version && g_wanted[id] == h->second.version) return *button = 3, "New version " + e->version;  // only when asked
+    if (h != g_have.end() && e && g_wanted.count(id) && e->version != h->second.version && g_wanted[id] != e->version) return *button = 3, "New version " + e->version;  // only when asked
     if (isLoaded(id)) return *button = 2, e && e->official && !isOurs(*e) ? h == g_have.end() ? "Loaded (put in by hand)" : "Loaded (not the official file)" : "Loaded";
     if (h != g_have.end()) {
         const addons::Left* r = leftOut(addons::g_refused, id);
@@ -697,7 +712,7 @@ void draw(float mx, float my) {
 }
 void drawAll(float mx, float my) {
     const ULONGLONG t = GetTickCount64();
-    if (t - g_readAt > 500) refresh(), g_readAt = t;  // the helper's progress
+    if (t - g_readAt > 500) refresh(), tellKept(), g_readAt = t;  // the helper's progress
     if (g_search != g_searchWas) g_searchWas = g_search, g_scroll = 0, g_page.clear();
     for (int i = 0; i < kCatCount; ++i) {
         const Box b = catAt(i);

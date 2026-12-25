@@ -50,6 +50,24 @@ function Get-ModsFolder([string]$given) {  # what was dragged onto a .cmd: a mod
     }
     Join-Path $dir 'mods'
 }
+# Where the mods belong when nothing was dragged here, as the app finds it (Look.cs, Usual): "mods" beside the vodka.exe that Americas Launcher starts, which is the player's own copy, the
+# downloaded one (3.5.4 and newer) or the one it built. With that last one it is larp\mods as long as the player's mods are there. Nothing: vodka.exe has to be dragged here
+function Get-UsualMods {
+    $has = { param($d) $d -and ((Test-Path -LiteralPath (Join-Path $d 'vodka.exe')) -or (Test-Path -LiteralPath (Join-Path $d 'larp.exe'))) }
+    $whole = { param($d) (Test-Path -LiteralPath (Join-Path $d 'ViceHook.dll')) -and (Test-Path -LiteralPath (Join-Path $d 'Kerosene.asi')) }
+    $c = Read-Setting (Join-Path $AtLauncher 'config.json'); $built = Join-Path $AtLauncher 'sources\vodka\target\release'; $old = Join-Path $Larp 'mods'
+    $own = "$($c.LinkedRunners.vodka)"; if ($own -match '\A[A-Za-z]:[\\/]' -and (Test-Path -LiteralPath $own) -and (& $has (Split-Path -Parent $own))) { return Join-Path (Split-Path -Parent $own) 'mods' }
+    $got = if ("$($c.VodkaInstallDir)" -match '\A[A-Za-z]:[\\/]') { "$($c.VodkaInstallDir)" } else { Join-Path (Split-Path -Parent $Larp) 'vodka' }
+    $note = try { [IO.File]::ReadAllText((Join-Path $got '.al-release.txt')) } catch { '' }
+    if ((& $has $got) -and (-not (& $has $built) -or ($note -and $note -notmatch '(?m)^\s*active\s*=\s*0\s*$'))) { return Join-Path $got 'mods' }
+    $used = @(Get-ChildItem -LiteralPath $old -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.asi', '.dll' }).Count -gt 0
+    if (& $has $built) {
+        $new = Join-Path $built 'mods'
+        if (& $whole $new) { if (-not (& $whole $old) -or (Test-Path -LiteralPath (Join-Path $built 'xinput1_4.dll'))) { return $new } else { return $old } }
+        if ($used) { return $old } else { return $new }
+    }
+    if ($used -or (-not (Test-Path -LiteralPath $AtLauncher) -and (Test-Path -LiteralPath $old))) { return $old }
+}
 
 # ---- Saves ----
 # Where Vodka may keep them: LARP_DATA_DIR (in Windows, or in the launcher's options for Vodka), the launcher's own Vodka folder, "data" beside vodka.exe
@@ -61,7 +79,7 @@ function Get-DataFolders {
     $release = Join-Path $AtLauncher 'sources\vodka\target\release'; $own = @($Skuza); if ($Mods) { $own += Split-Path -Parent ([IO.Path]::GetFullPath($Mods).TrimEnd('\')) }
     $all = @($env:LARP_DATA_DIR, $(if ($o) { $o.runners.vodka.env.LARP_DATA_DIR }), $(if ($c.VodkaRoot) { "$($c.VodkaRoot)\data" }), $(if ($Mods) { Join-Path $own[1] 'data' }), "$release\data")
     foreach ($s in $own) { $paths = (Read-Setting (Join-Path $s 'launcher-config.json')).paths; $all += $paths.dataDir; if ($paths.gameDir) { $all += "$($paths.gameDir)\data" } }
-    foreach ($d in $all + "$Skuza\data" + (Join-Path $Larp 'data')) {
+    foreach ($d in $all + "$Skuza\data" + (Join-Path (Split-Path -Parent $Larp) 'vodka\data') + (Join-Path $Larp 'data')) {
         if (-not $d -or "$d" -notmatch '\A([A-Za-z]:|\\)[\\/]') { continue }
         try { $d = [IO.Path]::GetFullPath($d).TrimEnd('\') } catch { continue }
         if (-not $seen[$d.ToLowerInvariant()]) { $seen[$d.ToLowerInvariant()] = $true; $d }
@@ -205,7 +223,7 @@ function Repair-Mods([string]$root, [string]$mods) {  # the last time didn't get
     foreach ($c in $all) {
         if ($c.state -ne 'going') { continue }
         Undo-Changes $c; Write-Host 'The last time was cut off halfway: that is put right now.' -ForegroundColor Yellow
-        if ($c.what -ne $PutBack) { $script:PutRight = $true }
+        if ($c.what -notin $NotAnInstall) { $script:PutRight = $true }
     }
     foreach ($c in $all) {  # only tidying: what can't be deleted now may stay until the next time
         foreach ($f in $c.files) { $at = Join-Path $c.mods $f.rel; foreach ($x in $New, $Old) { if ($x -eq $New -or $c.state -eq 'in') { try { Remove-File "$at$x" } catch { } } } }
@@ -278,7 +296,7 @@ function Install-Files($plan, [string]$mods, [string]$root, [string]$what) {
 # The version before this one again: what was replaced comes back, what was new goes. What is there now is kept as well. Returns how many files changed.
 # With $folder (one of those in $root, its name is enough) everything that was put in since then is undone as well, in one go: else it would be a mixture.
 function Undo-Install([string]$mods, [string]$root, [string]$folder) {
-    $all = @(Get-Before $root $mods | Where-Object { $_.state -eq 'in' -and $_.what -ne $PutBack })
+    $all = @(Get-Before $root $mods | Where-Object { $_.state -eq 'in' -and $_.what -notin $NotAnInstall })
     $k = 0
     if ($folder) {
         if (-not [IO.Path]::IsPathRooted($folder)) { $folder = Join-Path $root $folder }
@@ -298,8 +316,10 @@ function Undo-Install([string]$mods, [string]$root, [string]$folder) {
     $n
 }
 $PutBack = 'before putting back'
-# What an older version of ours left that this one doesn't have any more, as a plan for Install-Files: Fursuit.asi (RykersOutfits.asi took its place, and two of
-# them would both dress people), its FursuitTextures.dll, map mounter scripts that are gone, and what isn't ours in its Python's folder (Sandbox
+# What isn't an INSTALL to take back. The player's own dupes and lists that the app brought along from another mods folder are never taken out again
+$NotAnInstall = $PutBack, 'before bringing your own things along', 'before renewing the folder of the mod'
+# What an older version of ours left that this one doesn't have any more, as a plan for Install-Files: the old file for the clothes (RykersOutfits.asi took its place, and two
+# of them would both dress people), the .dll that came with it, map mounter scripts that are gone, and what isn't ours in its Python's folder (Sandbox
 # starts no Python with strange parts in it). Kept like everything else, so GO BACK brings them back
 function Get-Outdated([string]$from, [string]$mods) {
     foreach ($f in 'Fursuit.asi', 'FursuitTextures.dll') {

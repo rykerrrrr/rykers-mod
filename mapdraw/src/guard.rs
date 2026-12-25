@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::{Relaxed, SeqCst}};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -78,6 +78,18 @@ fn judge(text: &str) -> (u32, bool) {
 static GUARD: Mutex<Option<Guard>> = Mutex::new(None);
 /// The file is there and says that a map is on trial (read when the game ends, without a lock).
 static UP: AtomicBool = AtomicBool::new(false);
+/// The game is ending as it should. Our own threads run on until Windows stops them: what they begin now is nobody's fault.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn ending() -> bool {
+    ENDING.load(SeqCst)
+}
+
+/// Before that end is written down.
+pub(crate) fn set_ending() {
+    ENDING.store(true, SeqCst);
+}
+
 /// The two places as Windows wants them: made ready, as the end of a process is no time to ask for memory.
 static WIDE: OnceLock<[Vec<u16>; 2]> = OnceLock::new();
 
@@ -87,8 +99,25 @@ fn lengths() -> (f32, f32) {
     if *FAST.get_or_init(|| std::env::var_os("RYKERS_MAPDRAW_FAST").is_some()) { (0.5, 600.0) } else { (10.0, 600.0) }
 }
 
+fn places_of(other: bool) -> [PathBuf; 2] {
+    let ending = if other { "other.drawing" } else { "drawing" };
+    [config::beside(ending), std::env::temp_dir().join(format!("RykersMapDraw.{ending}"))]
+}
+
+/// A Vodka that wasn't tested has a file of its own: how its runs end says nothing of the tested one.
 fn places() -> [PathBuf; 2] {
-    [config::beside("drawing"), std::env::temp_dir().join("RykersMapDraw.drawing")]
+    places_of(crate::other::careful())
+}
+
+/// Did the last run on a Vodka that wasn't tested end while something was new? There the first time counts.
+pub(crate) fn other_trial() -> bool {
+    places_of(true).iter().filter_map(|p| std::fs::read(p).ok()).any(|t| !t.starts_with(b"waits"))
+}
+
+pub(crate) fn other_clear() {
+    for p in places_of(true) {
+        let _ = std::fs::remove_file(p);
+    }
 }
 
 fn remove() {
@@ -99,6 +128,16 @@ fn remove() {
 
 /// Writes the file; false: nowhere.
 fn write(word: &str, ends: u32) -> bool {
+    let ok = !ending() && put(word, ends);
+    // The end may have come in the middle of it, and found nothing yet to take away.
+    if ending() {
+        remove();
+        return false;
+    }
+    ok
+}
+
+fn put(word: &str, ends: u32) -> bool {
     let text = format!("{word} {ends}\r\nRykers Map Draw shows a map that is new in this run. If the game stops by itself now, a start without maps follows. This file goes by itself.\r\n");
     let [a, b] = places();
     if std::fs::write(&a, &text).is_ok() {
@@ -132,7 +171,6 @@ pub(crate) fn look() -> Result<(), &'static str> {
             crate::NEEDS.store(crate::NEEDS_RESTART, Relaxed);
             // The same thing twice in a row, with a good start between: not a third time so soon.
             if ends == u32::MAX && crate::start::map_died() {
-                crate::NEEDS.store(0, Relaxed);
                 return Err("the game stopped twice in the first seconds of a map, so maps are off now; they come back by themselves after some good starts");
             }
             return Err(if ends == u32::MAX { "the last run stopped in the first seconds of a map, so this run is without maps; the next one tries again" } else { "the last two runs stopped while a map was shown, so this run is without maps; the next one tries again" });
@@ -211,6 +249,7 @@ pub(crate) fn round(drawn: u32) {
             (g.ends, g.people) = (0, false);
             UP.store(false, Relaxed);
             remove();
+            crate::other::proved();
         }
         _ => {}
     }

@@ -29,9 +29,9 @@ $RefuseText = @(  # anywhere in a file, ASCII or UTF-16
     @('maps', 'rm_construct_map|rm_flatgrass_map', 'a map of our own that is not in this version'),
     @('maps', "(?i)half[- ]?life|\bhl2\b|source engine|black mesa|garry'?s mod|lost coast|opposing force|\bblue shift\b|sven co-op", "another game's name", 'sandbox mounter texts'),
     @('relay', '(?im)^\s*(relay|address)\s*=\s*[A-Za-z0-9.-]+(:\d+)?\s*$', 'a relay address'),
-    @('portlinks', '(?i)(https?://|www\.|github\.com/)[^\s"''<>)]*(vodka|larp|AmericasLauncher|americas-?launcher|gta-?(6|vi)-?(pc-?)?port)', 'a link to a port or a runner'))
+    @('portlinks', '(?i)(https?://|www\.|github\.com/)[^\s"''<>)\x00-\x1f]*(vodka|larp|AmericasLauncher|americas-?launcher|gta-?(6|vi)-?(pc-?)?port)', 'a link to a port or a runner'))
 # How the download looks when it is unzipped. One thing in it says START HERE: the app, or, as long as the pack isn't signed, the folder with the scripts: the app installs nothing from such a pack, so there it lies in files\.
-# The same names are in the app (src\Signed.cs, class Pack) and in app\tools\sign-pack.ps1
+# The same names are in the app (src\Signed.cs, class Pack) and in app\tools\sign-pack.ps1. On the player's PC the app calls itself Rykers Mod.exe once the mod is in; a pack never has it under that name in its top folder
 $Put = 'files\PUT THESE IN YOUR MODS FOLDER'
 $Looks = @{ signed = @{ app = 'START HERE - Install Rykers Mod.exe'; hand = 'If the app does not work' }; unsigned = @{ app = 'files\Rykers Mod.exe'; hand = 'START HERE to install' } }
 function Get-Look([string]$pack) { $(if (Test-Path -LiteralPath "$pack\$($Looks.signed.app)") { $Looks.signed } else { $Looks.unsigned }) }

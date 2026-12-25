@@ -40,12 +40,11 @@ void readSettings(ULONGLONG t) {
     WIN32_FILE_ATTRIBUTE_DATA a{};
     const std::wstring path = modsDir() + L"Rykers\\boats.txt";
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a)) {
-        if (FILE* f = file(L"Rykers\\boats.txt", L"wb")) {
-            fputs("# Boats on the water of mounted maps. Saved changes work at once, also while you drive.\r\n", f);
-            const mcore::BoatSet s;
-            for (const Line& l : kLines) fprintf(f, "%s=%g  # %s\r\n", l.name, s.*l.at, l.what);
-            fclose(f);
-        }
+        std::string all = "# Boats on the water of mounted maps. Saved changes work at once, also while you drive.\r\n";
+        const mcore::BoatSet s;
+        char b[200];
+        for (const Line& l : kLines) snprintf(b, sizeof b, "%s=%g  # %s\r\n", l.name, s.*l.at, l.what), all += b;
+        keepText(L"Rykers\\boats.txt", all);
         return;
     }
     if (!CompareFileTime(&a.ftLastWriteTime, &g_time)) return;

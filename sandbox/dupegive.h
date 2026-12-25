@@ -8,7 +8,7 @@ enum : uint8_t { G_SAVED = 1, G_PIECE, G_ASK };
 struct { uint32_t id = 0; std::string name, text; std::vector<uint8_t> due; std::vector<char> who; ULONGLONG next = 0, until = 0; int had = 0; } g_giving;  // who: friends that haven't got it yet
 struct Coming { uint32_t id = 0, sum = 0; size_t size = 0; std::string name, text; std::vector<char> there; ULONGLONG heard = 0, ask = 0, last = 0, told = 0; int many = 0; uint32_t had = 0, saved = 0; bool whole = false; uint8_t life = 0; } g_coming[net::kSlots];
 struct { uint32_t id = 0; std::string name; bool up = false; int left = 0; ULONGLONG next = 0; } g_tell;  // up: on the server too
-constexpr size_t kMostFrom = 150;  // files in the tab Dupes: from here on a friend's isn't kept, so there is always room for your own (kMostFiles)
+constexpr size_t kMostFrom = kMostFiles - 100;  // files in the tab Dupes: from here on a friend's isn't kept, so there is always room for your own (kMostFiles)
 constexpr int kMostOfOne = 20, kMostOfAll = 40;  // from one place, and from all friends, in one game of yours. Leaving and joining again starts neither anew
 struct { uint32_t session = 0; int many = 0; } g_gotAll;
 uint32_t sumOf(const std::string& s) { uint32_t h = 2166136261u; for (const char c : s) h = (h ^ uint8_t(c)) * 16777619u; return h; }
@@ -34,13 +34,13 @@ void giveDupe(const std::string& name) {
     if (s.size() > kMostGiven) return notify("That one is too large to give away like this");
     LARGE_INTEGER c;
     QueryPerformanceCounter(&c);
-    g_giving.id = uint32_t(c.QuadPart) | 1, g_giving.name = name, g_giving.text = s, g_giving.had = 0;
+    g_giving.id = uint32_t(c.QuadPart) | 1, g_giving.name = plain(name, 50, "Dupe"), g_giving.text = s, g_giving.had = 0;
     g_giving.due.assign((s.size() + kPiece - 1) / kPiece, 1);
     g_giving.who.assign(net::kSlots, 0);
     for (int i = 0; i < net::kSlots; ++i) g_giving.who[size_t(i)] = g_net.peers[i].in && i != g_net.slot();
     g_giving.next = 0, g_giving.until = GetTickCount64() + 30000;
     free_ = GetTickCount64() + 12000;
-    notify(("Giving " + name + " to your friends...").c_str());
+    notify(("Giving " + g_giving.name + " to your friends...").c_str());
 }
 void giveTick(ULONGLONG t) {  // from thingsTick, so only while friends are there
     if (g_tell.left > 0 && t >= g_tell.next) {

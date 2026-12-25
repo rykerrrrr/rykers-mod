@@ -28,7 +28,7 @@ bool ours() {
 void setOurs(bool on) {
     ours();
     g_ours = on;
-    if (FILE* f = file(L"Rykers\\sets.txt", L"wb")) fprintf(f, "ours=%d\n", on), fclose(f);
+    keepf(L"Rykers\\sets.txt", "ours=%d\n", int(on));
 }
 
 // ---- Ways that can only be told in the real game ----

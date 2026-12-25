@@ -64,7 +64,7 @@ fn load_file(path: &Path, cap: Option<u32>) -> Result<glb::Mesh, (u32, String)> 
     let pictures = chunks::Pictures::beside(path, cap);
     let mesh = std::panic::catch_unwind(|| glb::read_with(&bytes, &limits, Some(&pictures)))
         .map_err(|_| (mesh_error::BAD_FILE, "the reader failed on it".to_string()))?
-        .map_err(|e| (mesh_error::BAD_FILE, e))?;
+        .map_err(|e| (if glb::too_big(&e) { mesh_error::TOO_BIG } else { mesh_error::BAD_FILE }, e))?;
     let budget = c.budget();
     // What it adds: a picture that is there already costs nothing more.
     let with_it = CPU.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(mesh.gpu_bytes(), |s| chunks::bytes(s.values().map(Arc::as_ref).chain([&mesh])));

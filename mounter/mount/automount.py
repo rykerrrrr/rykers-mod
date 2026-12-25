@@ -964,6 +964,8 @@ def convert(S, rec, sha):
             if rc == jobrun.TOO_LONG:   # more memory doesn't help that
                 return r, "step %s took too long and was stopped (log %s)" % (k, lg(k) if k in dict(ep.STEPS) else lgp(k))
         tail = " [vcheck: over budget, 700 MB]" if k == "check" and "over budget" in str(note) else ""   # vcheck's verdict is far in
+        big = re.search(r"too big for the map drawer: [^'\"\]]*", str(note)) if k == "check" else None
+        if big: tail += " [vcheck: %s]" % big.group(0)
         return r, "step %s failed: %s%s (log %s)" % (k, str(note)[:200], tail, lg(k) if k in dict(ep.STEPS) else lgp(k))
 
     took = getattr(S.MM, "seconds", lambda s: {k: 1 for k in s})(steps); ready = set(); t0 = time.time(); told = [None, 0]

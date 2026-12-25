@@ -1,6 +1,14 @@
 # What this mod was tried with in the real game. Raise serial each time this list changes: the app never takes a lower one.
 # 0.8.1: sandbox 0.9 loaded and spawned people on the stock runner. Put a version here only after it was really played.
-serial=1
+# maps=<version>: maps were seen with it too. No such line: the same as runner=. "maps=*": the pack's map drawer (0.4.0 and newer) tries every Vodka by itself. Then the app says "may not work", else "off".
+# rdna=<version>, mapsrdna=<version> or *: the same for Vodka-RDNA, which counts by itself. 1.4.2 was started with 0.10.0 and Kerosene 0.14.5: the save loads and the menu opens. With the drawer 0.4.0 three maps were seen there too, with DLSS and with XeSS and its frame generation, on an NVIDIA card (never an AMD one). Not played for long. On the list so that Play is offered there as on 0.8.1.
+# Kerosene 0.14.5 with ViceHook 0.29.2: played with Vodka 0.8.1 and 0.10.0, longer than 45 minutes, 9 maps, no crash. It is what new players get.
+serial=3
 runner=0.8.1
+rdna=1.4.2
+maps=*
+mapsrdna=*
 vicehook=DA1BB82BD28F41F60917CDF51F425BAD1BBF75F88911474B2432B2610F53CB57 0.3.3
+vicehook=46392D8109BB86EBF2135725B2AD0A5AEFC13C855D362841B74A8F68CBEB6DB0 0.29.2
 kerosene=65EF4E2D21A098CB4F0428E9150AA8D1CF9281B55786291BABAF91E718362E28 0.11.0
+kerosene=B494E73BE65BECAD41958E3625811750ADDAA68816007E312DCA3C85BFA19B99 0.14.5

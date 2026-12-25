@@ -758,10 +758,7 @@ bool mapLightsOn() {
 }
 void setMapLights(bool on) {
     maplights::g_on = on, maplights::g_read = true;
-    if (FILE* f = file(L"Rykers\\maplights.txt", L"wb")) {
-        fprintf(f, "on=%d\ncount=%d\nstrength=%.2f\nrange=%.2f\npush=%.2f\nlamps=%d\nhide=%d\nspotlamp=%d\nway=%d\nbox=%d\nvodka=%d\n", on, maplights::kCount, maplights::kStrength, maplights::kRange, maplights::kSpotPush, maplights::kLamps, maplights::kHide, maplights::kSpotLamp, maplights::kWay, maplights::kBox, maplights::kVodka);
-        fclose(f);
-    }
+    keepf(L"Rykers\\maplights.txt", "on=%d\ncount=%d\nstrength=%.2f\nrange=%.2f\npush=%.2f\nlamps=%d\nhide=%d\nspotlamp=%d\nway=%d\nbox=%d\nvodka=%d\n", on, maplights::kCount, maplights::kStrength, maplights::kRange, maplights::kSpotPush, maplights::kLamps, maplights::kHide, maplights::kSpotLamp, maplights::kWay, maplights::kBox, maplights::kVodka);
 }
 bool mapLamp(const Entity& e) {  // guns.h mayTouch: never to be touched
     for (const maplights::MapLamp& l : maplights::g_pool.lamps)

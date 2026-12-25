@@ -24,10 +24,7 @@ void readStartIn() {
 }
 void setStartIn(bool on) {
     g_startIn = on;
-    if (FILE* f = file(L"Rykers\\start.txt", L"wb")) {
-        fprintf(f, "sandbox=%d\n", on);
-        fclose(f);
-    }
+    keepText(L"Rykers\\start.txt", on ? "sandbox=1\n" : "sandbox=0\n");
 }
 bool g_quickFails = false;  // life.h: the game doesn't keep the health it is given
 void setQuick(bool on) {

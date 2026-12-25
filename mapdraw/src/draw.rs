@@ -339,6 +339,19 @@ unsafe extern "C" {
     fn box_life();
 }
 
+/// All the checks of a Vodka that wasn't tested are made from these.
+pub(crate) fn tally() -> crate::other::Tally {
+    let c = |a: &AtomicU32| a.load(Relaxed);
+    crate::other::Tally { calls: c(&N.dispatches), bad_cameras: c(&N.bad_camera), ends: c(&mp_count[1]), passes: c(&mp_count[0]), frames: FRAMES_KNOWN.load(Relaxed), unknown: c(&mp_count[6]) }
+}
+
+/// Frames that got their number, each once (a frame may have many passes), and the last of them.
+static FRAMES_KNOWN: AtomicU32 = AtomicU32::new(0);
+static LAST_KNOWN: AtomicU64 = AtomicU64::new(0);
+/// The empty draw of a Vodka that wasn't tested: recorded and sent, with nothing in it; and how often.
+static EMPTY: AtomicBool = AtomicBool::new(false);
+static EMPTIES: AtomicU32 = AtomicU32::new(0);
+
 fn guard<T>(what: &str, or: T, f: impl FnOnce() -> T) -> T {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
         crate::off(what);
@@ -355,7 +368,10 @@ extern "C" fn mp_say(text: *const c_char) {
 #[unsafe(no_mangle)]
 extern "C" fn mp_off(why: *const c_char) {
     // SAFETY: as above.
-    guard("a fault in the log", (), || crate::off(&unsafe { CStr::from_ptr(why) }.to_string_lossy()));
+    guard("a fault in the log", (), || {
+        let why = unsafe { CStr::from_ptr(why) }.to_string_lossy();
+        if why.starts_with("another program") { crate::off(&why) } else { crate::off_unfit(&why) }
+    });
 }
 
 /// Vodka made its first device: the game's image comes soon.
@@ -405,6 +421,11 @@ static LAST_CALL: AtomicU64 = AtomicU64::new(0);
 /// Since when lists are sent without a call, as [`watch_upscaler`] sees it every 2 seconds.
 static SILENT: AtomicBool = AtomicBool::new(false);
 
+/// Drawing is allowed, or only a map is missing for it.
+pub(crate) fn ready() -> bool {
+    MAY_DRAW.load(Relaxed) || GOOD.load(Relaxed) && crate::watch::through() && (!crate::other::careful() || crate::other::passed())
+}
+
 /// The game draws, but has not called its upscaler for a while: it is switched off (or a menu fills the screen).
 pub(crate) fn upscaler_off() -> bool {
     SILENT.load(Relaxed) && LAST_CALL.load(Relaxed).saturating_add(3000) < drawbridge::now_ms()
@@ -442,7 +463,7 @@ unsafe extern "C" fn mp_begin(w: u32, h: u32, out: *mut Rec) -> i32 {
             return 0;
         }
         let mut need: [u32; KINDS] = std::array::from_fn(|k| NEEDED[k].load(Relaxed));
-        if !config::drawing() || !MAY_DRAW.load(Relaxed) || need.iter().all(|&n| n == 0) {
+        if !config::drawing() || !(MAY_DRAW.load(Relaxed) || EMPTY.load(Relaxed)) || need.iter().all(|&n| n == 0) {
             return 2;
         }
         let Some(card) = CARD.get() else { return 2 };
@@ -592,6 +613,9 @@ extern "C" fn mp_frame(slot: i32, id: u64) -> i32 {
         }
         let Some((f, before)) = got else { return 0 };
         N.paired.fetch_add(1, Relaxed);
+        if LAST_KNOWN.swap(id, Relaxed) != id {
+            FRAMES_KNOWN.fetch_add(1, Relaxed);
+        }
         if f.camera.is_none() {
             return 0;
         }
@@ -797,6 +821,11 @@ fn fill(slot: i32, f: &Frame, before: Option<&Frame>) -> bool {
     if slot < 0 {
         // Nothing was recorded in this pass; a later pass of the frame may have been.
         return false;
+    }
+    if !MAY_DRAW.load(Relaxed) {
+        // The empty draw: its counts are 0 from the recording on.
+        EMPTIES.fetch_add(1, Relaxed);
+        return true;
     }
     let mut slots = lock(&SLOT);
     let s = &mut slots[slot as usize];
@@ -1011,16 +1040,22 @@ fn worker(device: ID3D12Device) {
     let _ = CARD.set(card);
     let card = CARD.get().expect("just set");
     let (mut told, mut first, mut many) = (Instant::now(), true, false);
+    let mut empty_since = None::<Instant>;
     loop {
         std::thread::sleep(Duration::from_millis(50));
         // SAFETY: a plain query.
         if let Err(e) = unsafe { device.GetDeviceRemovedReason() } {
             crate::guard::bad_end();
-            return crate::off(&format!("the graphics device was lost ({e})"));
+            crate::other::lost();
+            crate::off(&format!("the graphics device was lost ({e})"));
+            return;
         }
         if crate::is_off() {
             meshdraw::clear();
             crate::guard::rest();
+            if crate::other::careful() {
+                crate::other::well();
+            }
             break;
         }
         let rule = lock(&NEW_RULE).take();
@@ -1076,7 +1111,7 @@ fn worker(device: ID3D12Device) {
                 }
             }
             // The crash guard is written before a mesh goes onto the card (meshdraw).
-            if WANTS.load(Relaxed) && GOOD.load(Relaxed) && crate::watch::through() && !MAY_DRAW.load(Relaxed) {
+            if WANTS.load(Relaxed) && GOOD.load(Relaxed) && crate::watch::through() && !MAY_DRAW.load(Relaxed) && (!crate::other::careful() || emptied(&mut empty_since)) {
                 crate::log::step("3 of 3: drawing starts now");
                 MAY_DRAW.store(true, Relaxed);
             }
@@ -1098,6 +1133,31 @@ fn worker(device: ID3D12Device) {
         sweep();
     }
     *lock(&gpu::MESHES) = None;
+}
+
+/// On a Vodka that wasn't tested, a map only comes after all its checks and a while of draws with nothing in them. That
+/// step is noted before it is taken, and stays so until the first map has lasted its first seconds (`guard`).
+fn emptied(since: &mut Option<Instant>) -> bool {
+    let (frames, seconds) = crate::other::empties();
+    match since {
+        None => {
+            if crate::other::passed() && lock(&NOW).is_some() && NEEDED.iter().any(|n| n.load(Relaxed) != 0) {
+                if !crate::start::step(3) {
+                    crate::off("the step can't be written down, so it is not taken");
+                    return false;
+                }
+                crate::log::step("3 of 3: a draw with nothing in it goes into the game's picture first");
+                *since = Some(Instant::now());
+                EMPTY.store(true, Relaxed);
+            }
+            false
+        }
+        Some(s) if EMPTIES.load(Relaxed) >= frames && s.elapsed().as_secs_f32() >= seconds => {
+            say!("{} empty draws did no harm", EMPTIES.load(Relaxed));
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Meshes nothing on the card reads any more are dropped here, not on the game's threads.

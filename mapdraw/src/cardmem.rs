@@ -1,6 +1,7 @@
 //! What Windows says of the card's memory for this program.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::OnceLock;
 
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
@@ -18,6 +19,13 @@ unsafe impl Send for Card {}
 // SAFETY: as above.
 unsafe impl Sync for Card {}
 
+/// Who made the card (1002: AMD, 10DE: NVIDIA); 0: not known yet.
+static MAKER: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn amd() -> bool {
+    MAKER.load(Relaxed) == 0x1002
+}
+
 static CARD: OnceLock<Option<Card>> = OnceLock::new();
 static LAST: Mutex<Option<Figures>> = Mutex::new(None);
 
@@ -33,6 +41,7 @@ pub(crate) fn set(device: &ID3D12Device) -> String {
     let Some(c) = made else { return "a card Windows doesn't name".into() };
     // SAFETY: as above.
     let d = unsafe { c.0.GetDesc() }.unwrap_or_default();
+    MAKER.store(d.VendorId, Relaxed);
     let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string();
     let f = fresh_figures();
     format!("{name}, {} MB of its own, {} MB for this program", d.DedicatedVideoMemory >> 20, f.map_or(0, |f| f.budget >> 20))

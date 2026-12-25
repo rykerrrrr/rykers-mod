@@ -1241,7 +1241,7 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
     out->abi_minor = KEROSENE_ADDON_ABI_MINOR;
     snprintf(out->id, sizeof out->id, "%s", W_ID);
     snprintf(out->name, sizeof out->name, "%s", W_PAGE);
-    snprintf(out->version, sizeof out->version, RYKERS_PUBLIC ? "0.10.0" : "1.28");  // the public one goes by the mod's number
+    snprintf(out->version, sizeof out->version, RYKERS_PUBLIC ? "0.10.1" : "1.28");  // the public one goes by the mod's number
     return KEROSENE_OK;
 }
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* api) {

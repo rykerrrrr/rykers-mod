@@ -116,7 +116,7 @@ const char* skinPut(const Ped& p, int index) {  // worker fiber; null: on
         if (g_skinWas.size() >= 64) g_skinWas.erase(g_skinWas.begin());
         g_skinWas.push_back({p.a, now});
     }
-    if (!skinWear(p, model, index, ids[size_t(index)])) return g_faulted ? "the game's dressing failed: Fursuit is off until the game restarts" : "the look wouldn't go on";
+    if (!skinWear(p, model, index, ids[size_t(index)])) return g_faulted ? "the game's dressing failed: " W_NAME " is off until the game restarts" : "the look wouldn't go on";
     for (int i = 0; i < 10 && here(p); ++i) {  // what it is made of, once it has landed
         WAIT(100);
         const std::vector<uint32_t> now = itemsOn(p);

@@ -13,16 +13,21 @@ MAPS FROM YOUR OTHER GAMES
 - Windows look empty. Lamps have no visible beams.
 - The map's own people stand on the maps, but that is new. They stand or
   sit, and turn to you when you come near. They don't walk or talk yet,
-  story scenes don't play, you walk through them, and soldiers hold no
-  weapons. Some only come when you get further into the map. Creatures
-  are left out. Trouble? Turn off Map's Own People in the tab Maps.
+  you walk through them, and soldiers hold no weapons. Some only come
+  when you get further into the map. Creatures are left out. Trouble?
+  Turn off Map's Own People in the tab Maps.
+- Story scenes don't play, like a game's intro. You may still hear their
+  sounds. TV and camera screens on maps stay blank.
 - Rain can fall through roofs.
 - Most maps take about 1 to 3 minutes to make, longer on slower PCs.
 - Some maps can't be made yet. The tab Maps says which one failed.
 - Endless-world maps from addons have no floor: press V to fly there.
 - The first map after you start the game can take up to 45 seconds to
   appear.
-- Maps need Vodka 0.8.1, and DLSS, FSR or XeSS turned on.
+- Maps need DLSS, FSR or XeSS turned on.
+- Maps are tested with Vodka 0.8.1. On Vodka-RDNA we tried them on an
+  NVIDIA card only, never on an AMD card. With another Vodka the mod
+  checks every step first, so the first map takes longer.
 
 STARTING THE GAME
 - After Play nothing may show for a minute or longer, or only black. Don't
@@ -32,9 +37,11 @@ STARTING THE GAME
 
 OTHER THINGS
 - The menu needs a keyboard and a mouse. A controller can't open it yet.
-- Some menu pictures may be missing or not load in this first version,
-  most likely those of props from your other games. You then see a simple
-  symbol instead. The prop itself still works.
+- Some menu pictures may be missing or not load, most likely those of
+  props from your other games. You then see a simple symbol instead. The
+  prop itself still works.
+- Props from your other games: after about 1,100 of their pictures, new
+  ones show only a name until you start the game again.
 - The tabs Friends and Effects are grey: coming soon.
 
 More, and what to do: KNOWN-ISSUES.md. Something that isn't here? Open the

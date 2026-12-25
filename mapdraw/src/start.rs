@@ -12,6 +12,11 @@
 //! The next start goes no higher than what has already been seen to run well, so it starts for certain: that may be more
 //! than one level down. The level that died is left out for [`PAUSE`] good starts, then tried once more.
 //!
+//! That is for a file that has not run well here yet. The launcher's Stop, the Task Manager or a power cut look just like
+//! a death, so where all steps have lasted before, the first early end is only noted, the second in a row costs one start,
+//! and the third is taken for a death as above. A fault with this file in its stack and a start that hung twice always are.
+//! The player can end such a rest from the tab Maps ([`again`]).
+//!
 //! A start that was ended by hand (the start window closed because nothing showed) is no death if there was still life in
 //! it. Drawing a map has a guard of its own (`guard`), as a new map is a new risk each time.
 
@@ -23,7 +28,7 @@ use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAI
 use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use crate::config;
+use crate::{config, other};
 
 const PAUSE: u32 = 5;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -38,6 +43,8 @@ struct State {
     wait: [u32; 3],
     /// Starts in a row that were ended by hand before they were through.
     by_hand: u32,
+    /// Starts in a row that ended early although all steps had lasted here before.
+    early: u32,
     /// Maps that ended the game in their first seconds, in a row.
     maps: u32,
     /// Good starts that people rest, and how often in a row they ended the game while new.
@@ -50,9 +57,9 @@ struct State {
 
 impl State {
     fn text(&self) -> String {
-        let State { proven, wait: [a, b, c], by_hand, maps, people: [rest, ends], now, .. } = self;
+        let State { proven, wait: [a, b, c], by_hand, maps, people: [rest, ends], now, early, .. } = self;
         let closed = self.closed.map_or(-1, |q| q as i64);
-        format!("RykersMapDraw {VERSION}\r\nproven {proven}\r\nwait {a} {b} {c}\r\nbyhand {by_hand}\r\nmaps {maps}\r\nnow {now}\r\nclosed {closed}\r\nend\r\npeople {rest} {ends}\r\nThis file goes with RykersMapDraw.dll. It may be deleted while the game is closed.\r\n")
+        format!("RykersMapDraw {VERSION}\r\nproven {proven}\r\nwait {a} {b} {c}\r\nbyhand {by_hand}\r\nmaps {maps}\r\nnow {now}\r\nclosed {closed}\r\nend\r\npeople {rest} {ends}\r\nearly {early}\r\nThis file goes with RykersMapDraw.dll. It may be deleted while the game is closed.\r\n")
     }
 
     /// `None`: not one of ours, or cut short. `Some(None)`: of another version of this file, so nothing in it counts.
@@ -72,13 +79,17 @@ impl State {
                 ("now", [n]) => s.now = (*n).clamp(0, 3) as u32,
                 ("closed", [n]) => s.closed = u64::try_from(*n).ok(),
                 ("end", []) => {
-                    // After the end, where the versions before people don't read on.
+                    // After the end, where the versions before these two don't read on: a line they don't know
+                    // would make it a broken one for them.
                     let n: Vec<u32> = lines.next().and_then(|l| l.strip_prefix("people ")).map_or_else(Vec::new, |l| l.split_whitespace().map_while(|n| n.parse().ok()).collect());
                     if let [rest, ends] = n[..] {
                         s.people = [rest.min(99), ends.min(99)];
                     }
+                    s.early = lines.next().and_then(|l| l.strip_prefix("early ")).and_then(|n| n.parse::<u32>().ok()).map_or(0, |n| n.min(99));
                     return Some((version == VERSION).then_some(s));
                 }
+                // A newer file may write more.
+                _ if version != VERSION => {}
                 _ => return None,
             }
         }
@@ -89,8 +100,18 @@ impl State {
         self.wait.iter().position(|&w| w > 0).unwrap_or(3) as u32
     }
 
-    /// Looks at how the last start ended: this start's level, and what to say of the last one.
-    fn judge(&mut self) -> (u32, String) {
+    /// The log of the last start ends with a fault that has this file in its stack (`ours`), but the note says all was
+    /// well: the log knows better.
+    fn named(&mut self, ours: bool) {
+        if ours && self.now == 0 {
+            // Where the lists rested already, it can only have been the first hooks.
+            self.now = if self.wait[1] > 0 { 1 } else { 2 };
+        }
+    }
+
+    /// Looks at how the last start ended: this start's level, and what to say of the last one. `ours`: with a fault that
+    /// has this file in its stack.
+    fn judge(&mut self, ours: bool) -> (u32, String) {
         let (now, closed) = (std::mem::take(&mut self.now), self.closed.take());
         if now == 0 {
             return (self.level(), "the last start went well, or there was none".into());
@@ -108,6 +129,17 @@ impl State {
             }
         }
         self.by_hand = 0;
+        if self.proven >= 2 && !ours && closed.is_none_or(|quiet| quiet < 5000) {
+            self.early += 1;
+            if self.early == 1 {
+                return (self.level(), format!("the last start ended early at the step \"{step}\", without a word (stopped from outside, the power gone, or a crash). This file has run well here before, so that is only noted, once"));
+            }
+            if self.early == 2 {
+                // Nothing, not only less: the step before may be what does it, and a third one in a row is too many.
+                return (0, format!("two starts in a row ended early, now at the step \"{step}\", where this file has run well before: this start does nothing, once"));
+            }
+        }
+        self.early = 0;
         self.wait[now as usize - 1] = PAUSE;
         self.proven = self.proven.min(now - 1);
         (self.level(), format!("THE LAST START DIED at the step \"{step}\". That step is left out now, and tried again after {PAUSE} good starts"))
@@ -123,7 +155,7 @@ impl State {
         (self.now, self.closed) = (0, None);
         // A start that did less than it might says nothing of the one that hung.
         if level >= self.level() {
-            self.by_hand = 0;
+            (self.by_hand, self.early) = (0, 0);
         }
         self.proven = self.proven.max(level.min(2));
         self.wait.iter_mut().for_each(|w| *w = w.saturating_sub(1));
@@ -143,6 +175,50 @@ static LEVEL: AtomicU32 = AtomicU32::new(3);
 /// Another game runs with this file: it is that one's log and marker.
 static SECOND: AtomicBool = AtomicBool::new(false);
 static WHY: OnceLock<String> = OnceLock::new();
+
+/// The sentences for the player ([`tell`]); each has to be true with what the tab Maps offers beside it.
+const TELLS: [&str; 5] = [
+    "",
+    "Maps are off for this start, because the game stopped early last time. Start the game again to get them back.",
+    "Maps are off for now, because the game stopped early. Click a map, then Try Maps Again.",
+    "Maps are off for now, because the game stopped twice while a map was new. Click a map, then Try Maps Again.",
+    "Maps get one more try. Start the game again.",
+];
+static TELL: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn tell() -> &'static str {
+    TELLS[TELL.load(Relaxed) as usize]
+}
+
+/// Maps rest for some starts, but not if the player asks for them.
+fn ask(tell: u32) {
+    TELL.store(tell, Relaxed);
+    crate::NEEDS.store(crate::NEEDS_ASKING, Relaxed);
+}
+
+/// The player asks for maps now: the next start does everything. False: nothing rests, or it can't be written down.
+pub(crate) fn again() -> bool {
+    if crate::NEEDS.load(Relaxed) != crate::NEEDS_ASKING {
+        return false;
+    }
+    let done = with(|n| {
+        let was = n.state.clone();
+        (n.state.wait, n.state.early, n.state.maps, n.state.by_hand) = ([0; 3], 0, 0, 0);
+        let kept = write(n);
+        if !kept {
+            n.state = was;
+        }
+        kept
+    })
+    .unwrap_or(false);
+    if done {
+        TELL.store(4, Relaxed);
+        crate::NEEDS.store(crate::NEEDS_RESTART, Relaxed);
+        crate::tell_state();
+        say!("the player asked for maps again: the next start does everything");
+    }
+    done
+}
 
 /// What this start may do.
 pub(crate) fn level() -> u32 {
@@ -199,17 +275,22 @@ pub(crate) fn alone() -> bool {
 pub(crate) fn look(ours_last: bool) -> Result<u32, &'static str> {
     // The newest of the two: where the mods folder was locked later on, an old note may still lie beside this file.
     let text = places().iter().filter_map(|p| Some((std::fs::metadata(p).ok()?.modified().ok()?, std::fs::read(p).ok()?))).reduce(|a, b| if b.0 > a.0 { b } else { a }).map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
+    // A fault in the log of a start that no note of this version tells of was another file's, or the note was taken away
+    // on purpose (the app's Fix).
+    let mut ours = ours_last;
     let (mut state, broken) = match text.as_deref().map(State::read) {
-        None => (State::default(), false),
+        None | Some(Some(None)) => {
+            ours = false;
+            (State::default(), false)
+        }
         Some(None) => (State::default(), true),
-        Some(Some(s)) => (s.unwrap_or_default(), false),
+        Some(Some(Some(s))) => (s, false),
     };
-    // Dead later on, by a fault with this file in its stack: the note says all was well, the log knows better.
-    if ours_last && state.now == 0 {
-        state.now = 2;
+    if ours && state.now == 0 {
+        state.named(ours);
         say!("the last log ends with a fault that has this file in its stack");
     }
-    let (mut level, said) = state.judge();
+    let (mut level, said) = state.judge(ours);
     if broken {
         // Cut short: the PC may have stopped in the middle of it.
         level = 0;
@@ -232,7 +313,10 @@ pub(crate) fn look(ours_last: bool) -> Result<u32, &'static str> {
             None => "maps are off this time, because the last start did not get through; start the game again to get them back".into(),
         });
         if when.is_none() {
+            TELL.store(1, Relaxed);
             crate::NEEDS.store(crate::NEEDS_RESTART, Relaxed);
+        } else {
+            ask(2);
         }
     }
     LEVEL.store(level, Relaxed);
@@ -247,7 +331,13 @@ fn with<T>(f: impl FnOnce(&mut Now) -> T) -> Option<T> {
 
 /// Before step `k` is taken. False: it can't be written down, so it may not be taken.
 pub(crate) fn step(k: u32) -> bool {
+    if other::careful() {
+        return other::step(k);
+    }
     with(|n| {
+        if crate::guard::ending() {
+            return false;
+        }
         (n.state.now, n.state.closed) = (k, None);
         write(n)
     })
@@ -256,14 +346,20 @@ pub(crate) fn step(k: u32) -> bool {
 
 /// Has level `k` been seen to last, in this start or an earlier one?
 pub(crate) fn proven(k: u32) -> bool {
+    if other::careful() {
+        return other::proven(k);
+    }
     with(|n| n.state.proven >= k).unwrap_or(false)
 }
 
 /// Level `k` has lasted. More steps may follow; `last`: for now none does (the upscaler is off), so the start is through.
 pub(crate) fn lasts(k: u32, last: bool) {
+    if other::careful() {
+        return other::lasts(k, last);
+    }
     with(|n| {
         if last {
-            n.state.by_hand = 0;
+            (n.state.by_hand, n.state.early) = (0, 0);
         }
         n.state.proven = n.state.proven.max(k);
         (n.state.now, n.state.closed) = (0, None);
@@ -273,6 +369,10 @@ pub(crate) fn lasts(k: u32, last: bool) {
 
 /// All this start is to do has lasted: it was a good one.
 pub(crate) fn well() -> bool {
+    if other::careful() {
+        other::well();
+        return true;
+    }
     with(|n| {
         if std::mem::replace(&mut n.well, true) {
             return false;
@@ -292,6 +392,7 @@ pub(crate) fn map_died() -> bool {
         let again = n.state.maps >= 2;
         if again {
             (n.state.maps, n.state.wait[2]) = (0, PAUSE);
+            ask(3);
         }
         write(n);
         again
@@ -301,6 +402,9 @@ pub(crate) fn map_died() -> bool {
 
 /// A map lasted its first seconds; `people`: with people in it.
 pub(crate) fn map_lasts(people: bool) {
+    if other::careful() {
+        return other::well();
+    }
     with(|n| {
         let ends = if people { 0 } else { n.state.people[1] };
         if n.state.maps != 0 || n.state.people[1] != ends {
@@ -321,6 +425,11 @@ pub(crate) fn people_died() -> bool {
     .unwrap_or(false)
 }
 
+/// All steps have lasted here before, and the last start didn't end early.
+pub(crate) fn known() -> bool {
+    !other::careful() && with(|n| n.state.proven >= 2 && n.state.early == 0).unwrap_or(false)
+}
+
 /// People rest in this start.
 pub(crate) fn people_rest() -> bool {
     with(|n| n.state.people[0] > 0).unwrap_or(false)
@@ -339,8 +448,15 @@ pub(crate) fn at_most(most: u32, why: &str) {
 extern "C" fn start_closed(event: u32, quiet_ms: u64) {
     // 5 and 6: Windows signs out or shuts down.
     let quiet = if event <= 2 { quiet_ms } else { 0 };
+    // After Ctrl+C or Ctrl+Break (0 and 1) a program may go on.
+    if event >= 2 && quiet < 5000 {
+        crate::guard::set_ending();
+    }
     // A picture that stands still is closed by hand too: then a map on trial has not passed.
     if quiet < 5000 { crate::guard::good_end() } else { crate::guard::bad_end() }
+    if other::careful() {
+        return other::closed(quiet);
+    }
     let _ = std::panic::catch_unwind(|| {
         // The thread that holds the lock may be the one that hangs.
         for _ in 0..100 {
@@ -356,14 +472,20 @@ extern "C" fn start_closed(event: u32, quiet_ms: u64) {
     });
 }
 
+pub(crate) static SLOW_END: AtomicU32 = AtomicU32::new(0);
+
 /// Vodka ends itself: 0 is a game closed as it should be.
 #[unsafe(no_mangle)]
 extern "C" fn start_ends(code: u32) {
     if code == 0 {
+        crate::guard::set_ending();
         start_closed(5, 0);
         crate::guard::good_end();
+        // The test program's: time for our other threads to do something wrong.
+        std::thread::sleep(std::time::Duration::from_millis(SLOW_END.load(Relaxed).into()));
     } else {
         crate::guard::bad_end();
+        other::crashed();
     }
 }
 
@@ -372,8 +494,14 @@ extern "C" fn start_ends(code: u32) {
 pub(crate) fn detach(code: Option<u32>) {
     match code {
         Some(0) => crate::guard::good_end(),
-        Some(_) => return crate::guard::bad_end(),
+        Some(_) => {
+            crate::guard::bad_end();
+            return other::crashed();
+        }
         None => return,
+    }
+    if other::careful() {
+        return other::closed(0);
     }
     if let Ok(mut g) = NOW.try_lock()
         && let Some(n) = g.as_mut().filter(|n| n.state.now != 0 && n.state.closed.is_none())
@@ -394,7 +522,7 @@ mod tests {
     /// One start: what it was allowed, and how it ends. `None`: dead at step `at`.
     fn start(file: &mut String, at: u32, closed: Option<u64>) -> u32 {
         let mut s = State::read(file).unwrap().unwrap_or_default();
-        let (level, _) = s.judge();
+        let (level, _) = s.judge(false);
         if at <= level && at > 0 {
             if at > 1 {
                 s.proven = s.proven.max(1);
@@ -409,7 +537,7 @@ mod tests {
 
     #[test]
     fn a_text_is_read_as_written() {
-        let s = State { proven: 2, wait: [0, 4, 0], by_hand: 1, maps: 1, people: [4, 1], now: 2, closed: Some(7000) };
+        let s = State { proven: 2, wait: [0, 4, 0], by_hand: 1, early: 2, maps: 1, people: [4, 1], now: 2, closed: Some(7000) };
         assert_eq!(State::read(&s.text()), Some(Some(s.clone())));
         assert_eq!(State::read(&s.text().replace(VERSION, "0.0.1")), Some(None));
         let t = s.text();
@@ -465,5 +593,107 @@ mod tests {
         assert_eq!(start(&mut f, 1, Some(30_000)), 3);
         assert_eq!(start(&mut f, 0, None), 0);
         assert_eq!(start(&mut f, 0, None), 3);
+    }
+
+    /// A note as it is after a start in which all steps lasted.
+    fn ran_well() -> String {
+        let mut f = State::default().text();
+        assert_eq!(start(&mut f, 0, None), 3);
+        f
+    }
+
+    #[test]
+    fn where_it_ran_well_one_early_end_is_forgiven() {
+        // The real game: a good run, then a start stopped after some seconds. The next one had no maps, five times.
+        for step in 1..=2 {
+            let mut f = ran_well();
+            assert_eq!(start(&mut f, step, None), 3);
+            assert_eq!(State::read(&f).unwrap().unwrap().proven, 2, "what was learned good stays");
+            assert_eq!(start(&mut f, 0, None), 3, "{step}");
+            // A good start in between: the next early end is a first one again.
+            assert_eq!(start(&mut f, step, None), 3);
+            assert_eq!(start(&mut f, 0, None), 3, "{step}");
+        }
+    }
+
+    #[test]
+    fn two_early_ends_in_a_row_cost_one_start_and_three_cost_five() {
+        for step in 1..=2 {
+            let mut f = ran_well();
+            assert_eq!([start(&mut f, step, None), start(&mut f, step, None)], [3, 3]);
+            let once = f.clone();
+            assert_eq!([start(&mut f, 0, None), start(&mut f, 0, None), start(&mut f, step, None), start(&mut f, 0, None)], [0, 3, 3, 3], "{step}");
+            // The start with less in between says nothing of the one that ended early.
+            f = once;
+            assert_eq!([start(&mut f, 0, None), start(&mut f, step, None)], [0, 3]);
+            for _ in 0..PAUSE {
+                assert_eq!(start(&mut f, 0, None), step - 1);
+            }
+            assert_eq!(start(&mut f, 0, None), 3, "{step}");
+        }
+    }
+
+    #[test]
+    fn a_note_of_another_version_counts_for_nothing_not_even_off() {
+        for old in ["0.3.2", "0.4.0"] {
+            let t = format!("RykersMapDraw {old}\r\nproven 0\r\nwait 5 0 0\r\nbyhand 0\r\nmaps 0\r\nnow 0\r\nclosed -1\r\nend\r\npeople 0 0\r\n");
+            assert_eq!(State::read(&t), Some(None), "{old}");
+        }
+    }
+
+    #[test]
+    fn a_fault_of_ours_and_a_start_that_hung_twice_are_never_forgiven() {
+        let mut s = State { proven: 2, now: 1, ..State::default() };
+        assert_eq!((s.judge(true).0, s.proven, s.wait), (0, 0, [PAUSE, 0, 0]));
+        let mut f = ran_well();
+        assert_eq!([start(&mut f, 1, Some(30_000)), start(&mut f, 0, None), start(&mut f, 1, Some(30_000)), start(&mut f, 0, None), start(&mut f, 0, None)], [3, 0, 3, 0, 0]);
+    }
+
+    /// As the versions 0.3.2 and 0.4.0 read a note: any line before the end that they don't know makes it a broken one.
+    #[test]
+    fn a_player_who_goes_back_to_an_older_file_gets_no_broken_note() {
+        let t = State { proven: 2, early: 1, ..State::default() }.text();
+        let known = ["RykersMapDraw", "proven", "wait", "byhand", "maps", "now", "closed"];
+        let before: Vec<&str> = t.lines().take_while(|l| *l != "end").collect();
+        assert!(before.iter().all(|l| known.contains(&l.split(' ').next().unwrap())), "{before:?}");
+        assert!(t.lines().skip_while(|l| *l != "end").nth(1).unwrap().starts_with("people "));
+    }
+
+    #[test]
+    fn a_note_of_a_newer_file_with_lines_unknown_here_is_not_a_broken_one() {
+        let t = "RykersMapDraw 9.0.0\r\nproven 2\r\nwait 0 0 0\r\nmoon 3 full\r\nend\r\n";
+        assert_eq!(State::read(t), Some(None));
+        assert_eq!(State::read(&t[..t.len() - 5]), None, "cut short");
+        assert_eq!(State::read(&t.replace("9.0.0", VERSION)), None);
+    }
+
+    /// Something that breaks the game each time from step `from` on, but only when step `now` is being taken (0: later,
+    /// with a fault that names this file). At most two bad starts in a row, whatever it is.
+    #[test]
+    fn whatever_breaks_the_game_never_does_it_three_times_in_a_row() {
+        for (from, now) in [(1, 1), (1, 2), (2, 2), (1, 0), (2, 0)] {
+            let (mut f, mut ours, mut row, mut line) = (ran_well(), false, 0, String::new());
+            for _ in 0..40 {
+                let mut s = State::read(&f).unwrap().unwrap();
+                s.named(ours);
+                let (level, _) = s.judge(ours);
+                ours = false;
+                if level < from {
+                    s.good(level);
+                    (row, line) = (0, line + &level.to_string());
+                } else {
+                    // With less to do, the step it does is watched for as long as a whole start is.
+                    if now == 0 {
+                        s.good(level);
+                        ours = true;
+                    } else {
+                        s.now = now.min(level);
+                    }
+                    (row, line) = (row + 1, line + "X");
+                }
+                f = s.text();
+                assert!(row <= 2, "from {from}, at {now}: {line}");
+            }
+        }
     }
 }

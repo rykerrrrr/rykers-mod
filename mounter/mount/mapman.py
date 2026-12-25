@@ -213,6 +213,8 @@ def plain(err):
         return "not enough room on the disk (%s GB must stay free)" % m.group(1)
     if "too big for vodka" in e or "over budget" in e:
         return "it is too big for the graphics card part"
+    if "too big for the map drawer" in e:   # drawlimits.py: more corners, pictures... than the drawer takes
+        return "it is too big to be drawn"
     if "no player start" in e:
         return "it has no place to start"
     if "memory" in e:

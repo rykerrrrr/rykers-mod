@@ -16,8 +16,19 @@ fn folder(second: bool, ending: &str) -> PathBuf {
     if second { std::env::temp_dir().join("RykersMapDraw").with_extension(ending) } else { config::beside(ending) }
 }
 
-/// Opens the log. True: the one before ends with a fault that has this file in its stack, and no end after it.
-pub(crate) fn open() -> bool {
+/// How the log before this one ends.
+#[derive(Debug, Default)]
+pub(crate) struct Last {
+    /// With a fault, and no end after it.
+    pub(crate) fault: bool,
+    /// That fault had this file in its stack.
+    pub(crate) ours: bool,
+    /// The name and version of a Vodka this was not tested with, if it was of such a one and something was hooked.
+    pub(crate) other: Option<String>,
+}
+
+/// Opens the log, and reads how the one before ends.
+pub(crate) fn open() -> Last {
     // Beside our file; in the folder for temporary files if nothing can be written there.
     for second in [false, true] {
         let p = |e: &str| folder(second, e);
@@ -29,15 +40,26 @@ pub(crate) fn open() -> bool {
         let w: Vec<u16> = p("log").as_os_str().to_string_lossy().encode_utf16().chain([0]).collect();
         // SAFETY: a text with a zero at its end.
         if unsafe { box_open(w.as_ptr()) } != 0 {
-            return died_of_us(&String::from_utf8_lossy(&last[last.len().saturating_sub(16384)..]));
+            let tail = String::from_utf8_lossy(&last[last.len().saturating_sub(16384)..]).into_owned();
+            let head = String::from_utf8_lossy(&last[..last.len().min(4096)]).into_owned();
+            return Last { fault: died(&tail, "FAULT seen"), ours: died_of_us(&tail), other: other(&head) };
         }
     }
-    false
+    Last::default()
+}
+
+fn died(tail: &str, by: &str) -> bool {
+    tail.rfind(by).is_some_and(|f| tail.rfind(" END").is_none_or(|e| e < f))
 }
 
 fn died_of_us(tail: &str) -> bool {
-    let after = |mark: &str| tail.rfind(mark);
-    after("is in that stack: YES").is_some_and(|f| after(" END").is_none_or(|e| e < f))
+    died(tail, "is in that stack: YES")
+}
+
+/// The time of the line, then the name.
+fn other(head: &str) -> Option<String> {
+    let l = head.lines().find(|l| l.contains(crate::other::MARK))?;
+    Some(l[..l.find(crate::other::MARK)?].split_once(' ')?.1.into())
 }
 
 pub(crate) fn line(text: &str) {
@@ -65,7 +87,7 @@ macro_rules! say {
 
 #[cfg(test)]
 mod tests {
-    use super::died_of_us;
+    use super::{died_of_us, other};
 
     #[test]
     fn only_a_fault_of_ours_with_no_end_after_it_counts() {
@@ -74,5 +96,12 @@ mod tests {
         assert!(!died_of_us(&format!("{yes}08:00:00.000 END: the game was closed\n")));
         assert!(!died_of_us(&yes.replace("YES", "no")));
         assert!(!died_of_us(""));
+    }
+
+    #[test]
+    fn the_log_names_a_vodka_that_was_not_tested() {
+        let l = format!("01:01:08.332 Rykers\r\n01:01:08.333 Vodka-RDNA 1.5.0{} x\r\n", crate::other::MARK);
+        assert_eq!(other(&l).as_deref(), Some("Vodka-RDNA 1.5.0"));
+        assert_eq!(other("01:01:08.332 Vodka 0.8.1: the one this was made for\r\n"), None);
     }
 }

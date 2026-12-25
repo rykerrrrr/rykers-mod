@@ -167,7 +167,7 @@ impl Wrap {
         if exe.has(now) {
             NEXT.store(now, Release);
             if crate::swap(slot, ffx_dispatch as *const () as usize).is_none() {
-                crate::off("the game's upscaler import can't be written");
+                crate::off_unfit("the game's upscaler import can't be written");
                 return false;
             }
             self.done = true;

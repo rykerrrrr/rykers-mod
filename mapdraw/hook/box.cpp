@@ -55,7 +55,9 @@ extern "C" void box_modules(HMODULE ours) {   // in DllMain, so under the loader
 static std::atomic<int> g_openedFrom{-1}, g_openedTo{-1};
 extern "C" void box_opening(int start) { if (g_openedTo >= 0) return; (start ? g_openedFrom : g_openedTo) = g_moduleN.load(); }
 extern "C" int box_is_d3d(const void* a) {
-    const Module* m = moduleOf((uintptr_t)a); if (!m) return 0; const int i = (int)(m - g_modules); if (g_openedTo >= 0 && i >= g_openedFrom && i < g_openedTo) return 1;
+    const Module* m = moduleOf((uintptr_t)a); if (!m) return 0; const int i = (int)(m - g_modules); 
+    // AMD's own overlay lies among the driver's files and may be loaded with them, but it hooks Direct3D as any other program does.
+    if (!_strnicmp(m->name, "amdihk", 6)) return 0; if (g_openedTo >= 0 && i >= g_openedFrom && i < g_openedTo) return 1;
     static const char* const N[] = {"D3D12Core", "d3d12SDKLayers", "d3d12.dll", "d3d10warp", "nvwgf2", "nvd3d", "amdx", "atidx", "aticfx", "igd", "igc", "qcdx"}; for (auto* n : N) if (!_strnicmp(m->name, n, strlen(n))) return 1; return 0;
 }
 // Direct3D's own entry at this place of a table, from its file on the disk: for when another program has written over it already.

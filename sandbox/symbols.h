@@ -163,14 +163,13 @@ int ofProp(uint64_t key) {  // for a dupe's tile: a prop of the menu
     const Item* const i = itemOf(PROPS, key);
     return i && i->look.empty() ? of(PROPS, *i) : -1;
 }
-void draw(int tab, const Item& i, const Box& b) {  // the symbol, and the whole name under it
+void draw(int tab, const Item& i, const Box& b) {  // the symbol, and the whole name under it; the name alone while the symbol isn't ready
     constexpr float line = .0165f * 1.15f;
     const size_t n = std::max<size_t>(1, nameLines(b, i.name).size());
     const float h = std::min(.042f, b.h - .012f - float(n) * line), w = h / g_wide;
     const int p = h < .02f ? -1 : of(tab, i);
-    if (p == -2) return;
-    if (p < 0) return nameIn(b, i.name);
-    drawImage(p, b.x + (b.w - w) / 2, b.y + (b.h - float(n) * line - h) / 2 - .001f, w, h, .62f);
+    if (p == -1) return nameIn(b, i.name);
+    if (p >= 0) drawImage(p, b.x + (b.w - w) / 2, b.y + (b.h - float(n) * line - h) / 2 - .001f, w, h, .62f);
     nameIn({b.x, b.y + b.h - float(n) * line - .005f, b.w, float(n) * line}, i.name);
 }
 }  // namespace symbols

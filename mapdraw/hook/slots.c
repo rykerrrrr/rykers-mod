@@ -17,5 +17,10 @@ L(OMSetRenderTargets);L(ResourceBarrier);L(Barrier);L(ClearRenderTargetView);L(C
 L(Dispatch);L(CopyResource);L(CopyBufferRegion);L(CopyTextureRegion);
 D(CreatePipelineState);D(CreateCommandQueue);D(CreateGraphicsPipelineState);D(CreateCommandList);D(CreateCommandList1);D(CreateRenderTargetView);D(CreateDepthStencilView);
 Q(ExecuteCommandLists);
+/* Only looked at on a Vodka that was not tested. The last three came with newer lists; the places of the older ones stay as they are. */
+L(BeginRenderPass);L(ExecuteBundle);L(SetProtectedResourceSession);
+#define N(n) const int SL_##n = (int)(offsetof(ID3D12GraphicsCommandList9Vtbl, n) / sizeof(void*))
+N(OMSetFrontAndBackStencilRef);N(RSSetDepthBias);N(IASetIndexBufferStripCutValue);
+const int LIST9_SLOTS = (int)(sizeof(ID3D12GraphicsCommandList9Vtbl) / sizeof(void*));
 const int LIST_SLOTS = (int)(sizeof(ID3D12GraphicsCommandList7Vtbl) / sizeof(void*));
 const int DEVICE_SLOTS = (int)(sizeof(ID3D12Device10Vtbl) / sizeof(void*));

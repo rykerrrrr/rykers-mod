@@ -33,7 +33,7 @@ std::unordered_map<uint64_t, ULONGLONG> g_otherAt;
 uint64_t stamp() { WIN32_FILE_ATTRIBUTE_DATA a; return GetFileAttributesExW(L"Rykers\\bulletmarks.txt", GetFileExInfoStandard, &a) ? uint64_t(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime : 0; }
 void write() {
     const Cfg& c = g_cfg;
-    if (FILE* f = file(L"Rykers\\bulletmarks.txt", L"wb")) fprintf(f, kText, c.on, c.most, c.size, c.dust, c.chips, c.sound, c.scorch, c.others, c.pellets, double(c.spread), c.game), fclose(f);
+    keepf(L"Rykers\\bulletmarks.txt", kText, c.on, c.most, c.size, c.dust, c.chips, c.sound, c.scorch, c.others, c.pellets, double(c.spread), c.game);
     g_cfgStamp = stamp();
 }
 void read() {

@@ -181,7 +181,7 @@ bool take(int which, const std::string& line) {
     const std::vector<std::string> f = split(line, '|');
     if (f.size() < 2 || f[1].empty()) return true;
     if (which == 2) {
-        if (notAWeapon(f[1])) return false;
+        if (f[0] == "variant" || f.size() > 2 && f[2] == "Hidden & Unused" || notAWeapon(f[1])) return false;  // Kerosene 0.13 and newer: parts of a weapon, and what the game never uses
         const bool own = f[1].find("'s ") != std::string::npos && f[1].compare(0, 4, "Chef");  // somebody's own
         put(WEAPONS, "Weapons", f[1], strtoull(f[0].c_str(), nullptr, 16), own || holds(lower(f[1]), {"launcher", "rocket", "sticky", "easter", "boomer", "h-at", "glr"}));
         return true;
@@ -223,6 +223,9 @@ bool take(int which, const std::string& line) {
     if (cat == "Ambient Male") to = "Men";
     if (cat == "Service & Workers") to = "Workers", begins = "s_";
     if (cat == "Police & Law") to = "Police", begins = "s_";
+    // Kerosene 0.13 and newer has groups of its own for the same passers-by and workers (all 536 were under Ambient, Service and Police before)
+    for (const char* c : {"Beach & Water", "Food & Drink", "Shops & Retail", "Tattoo & Salons", "Sports & Fitness", "Nightlife & Entertainment", "Trades & Labor", "Security & Guards", "Drivers & Transport", "SWAT & Tactical", "Fire & Medical", "Military & Coast Guard", "Criminals & Prisoners"})
+        if (cat == c) { if (!m.compare(0, 2, "s_")) to = "Workers", begins = "s_"; else to = holds(m, {"_f_"}) ? "Women" : "Men"; }
     if (!to || m.compare(0, 2, begins) || split(m, '_').size() < 5) {
         if (!cat.compare(0, 6, "Player")) return false;
         const size_t cut = m.find('_');

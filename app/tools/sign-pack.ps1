@@ -10,6 +10,7 @@ $Pack = (Get-Item -LiteralPath $Pack).FullName.TrimEnd('\'); $put = 'files\PUT T
 $version = [IO.File]::ReadAllText("$Pack\$put\Rykers\version.txt").Trim()
 if ($version -notmatch '\A\d{1,4}\.\d{1,4}\.\d{1,4}\z') { throw 'Rykers\version.txt holds no version' }
 foreach ($f in "$put\Sandbox.asi", $app) { if (-not (Test-Path -LiteralPath "$Pack\$f")) { throw "$f isn't in the pack" } }
+if (Test-Path -LiteralPath "$Pack\Rykers Mod.exe") { throw 'The app in this folder was used already and has its later name, Rykers Mod.exe. Sign a fresh pack' }  # a download has the app once, as START HERE
 if (Get-ChildItem -LiteralPath $Pack -Recurse -File -Force | Where-Object { $_.Name -in 'multiplayer.txt', 'server.txt' -and $Edition -eq 'public' }) { throw 'There is a file with addresses or keys in it. Not in a public pack' }
 # game footage: the app's own silent background and its still picture, in files\, and nothing else
 $film = @(Get-ChildItem -LiteralPath $Pack -Recurse -File -Force | Where-Object { $_.Extension -in '.mp4', '.webm', '.mkv', '.mov', '.avi', '.wmv' -and $_.FullName -ne "$Pack\files\background.mp4" }); if ($film) { throw "There is a video in the pack that has no place in it: $($film[0].Name)" }

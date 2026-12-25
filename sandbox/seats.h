@@ -68,10 +68,7 @@ void readSitFix() {
 void keepSitFix() {
     if (!g_sitFixNew) return;
     g_sitFixNew = false;
-    if (FILE* f = file(L"Rykers\\seat.txt", L"wb")) {
-        fprintf(f, "%.3f %.3f\r\n", g_sitFix.y, g_sitFix.z);
-        fclose(f);
-    }
+    keepf(L"Rykers\\seat.txt", "%.3f %.3f\r\n", g_sitFix.y, g_sitFix.z);
 }
 Vector3 hipsBy(const Ped& p, int way) {  // in your own directions. The pelvis as the game's own code asks for it (joaat of SKEL_Pelvis), then two guesses
     const Vector3 at = way == 0 ? PED::GET_PED_BONE_COORDS(p, int(0x8133DE19), vec(0, 0, 0)) : way == 1 ? ENTITY::GET_WORLD_POSITION_OF_ENTITY_BONE(p, 0) : PED::GET_PED_BONE_COORDS(p, 0, vec(0, 0, 0));

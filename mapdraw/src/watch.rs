@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use crate::{draw, log, start, title};
+use crate::{draw, log, other, start, title};
 
 unsafe extern "C" {
     fn hook_lists() -> i32;
@@ -95,6 +95,9 @@ fn rounds() {
     let (mut wrap, mut first_told) = (title::Wrap::default(), false);
     let (mut open, mut calling) = (None::<Instant>, None::<Instant>);
     let (mut device, mut game, mut wrapped, mut lists) = (false, false, None::<Instant>, None::<(Instant, u32)>);
+    // Only for a Vodka that wasn't tested: its checks, and calls with a camera that fits (from, bad ones from, fits, rounds in vain).
+    let (mut checks, mut lens) = (other::Checks::default(), (0u32, 0u32, false, 0u32));
+    let (mut second, mut noted) = (l.step, false);
     let (mut card, mut next_word, mut slow) = (Card::default(), 10u64, Instant::now());
     loop {
         let busy = wrapped.is_none() && DEVICE.load(Relaxed) && title::known();
@@ -124,6 +127,22 @@ fn rounds() {
                 draw::watch_upscaler(if lists.is_none() { w.elapsed().as_secs_f32() } else { 0.0 });
             }
         }
+        if other::careful() && !crate::is_off() {
+            let t = draw::tally();
+            if !lens.2 && t.calls.wrapping_sub(lens.0) >= l.calls {
+                lens.2 = t.bad_cameras.wrapping_sub(lens.1) * 20 <= t.calls.wrapping_sub(lens.0);
+                (lens.0, lens.1, lens.3) = (t.calls, t.bad_cameras, lens.3 + 1);
+                if !lens.2 && lens.3 >= if l.calls < 100 { 20 } else { 150 } {
+                    crate::off_unfit("the game's camera is not the one its upscaler is told of");
+                }
+            }
+            if lists.is_some()
+                && let Err(why) = checks.round()
+            {
+                crate::off_unfit(why);
+            }
+            other::set_stuck(age >= l.alone.max(5.0) && title::known() && wrapped.is_none(), if device { "the game's upscaler call has not come by" } else { "the graphics card was not opened by the call this file knows" });
+        }
         // The first hooks: fine when they have lasted a while with the game drawing, or for long without.
         // Counted from the game's first picture, not from the start: a card may be lost when a queue is made in the first
         // moments of the game's window (seen without this file too, NVIDIA), and the next step makes one of ours.
@@ -131,7 +150,10 @@ fn rounds() {
         if calls > 0 && calling.is_none() {
             calling = Some(Instant::now());
         }
-        let settled = calling.is_some_and(|c| c.elapsed().as_secs_f32() >= l.step) && calls >= l.calls;
+        // A start that does no more than this step watches it for as long as a whole start is: if what broke the game in
+        // the step after it was this one, it is found out here.
+        let long = if level == 1 { 2.0 } else { 1.0 };
+        let settled = calling.is_some_and(|c| c.elapsed().as_secs_f32() >= l.step * long) && calls >= l.calls;
         let first = settled || open.is_some_and(|o| o.elapsed().as_secs_f32() >= l.alone);
         if !through() && lists.is_none() {
             // Also when an earlier start has shown it: the note must not say for hours that this step is being taken.
@@ -141,12 +163,18 @@ fn rounds() {
             }
             if first && (level == 1 || crate::is_off()) {
                 finish(level);
-            } else if level >= 2 && settled && start::proven(1) && !crate::is_off() {
+            } else if level >= 2 && settled && start::proven(1) && !crate::is_off() && (lens.2 || !other::careful()) {
                 if start::step(2) {
                     log::step("2 of 3: the game's drawing lists are looked at from now on");
                     // SAFETY: called once, from here.
                     if unsafe { hook_lists() } == 0 {
-                        crate::off("the game's queue was not seen being made");
+                        crate::off_unfit("the game's queue was not seen being made");
+                    }
+                    // Where it has lasted before, and nothing went wrong since, a map may come after some hundred frames.
+                    // The note stays for the whole step: what breaks the game later in it must not come again for ever.
+                    // (The step before keeps its length: it is there for the first moments of the game's window.)
+                    if start::known() {
+                        second = l.step.min(8.0);
                     }
                     lists = Some((Instant::now(), draw::seen().0));
                 } else {
@@ -155,12 +183,18 @@ fn rounds() {
             }
         }
         if let Some((since, sent)) = lists
-            && !through()
-            && since.elapsed().as_secs_f32() >= if crate::is_off() { l.alone } else { l.step }
+            && !noted
             && (crate::is_off() || draw::seen().0.wrapping_sub(sent) >= l.calls)
         {
-            finish(level);
+            let lasted = since.elapsed().as_secs_f32();
+            if lasted >= if crate::is_off() { l.alone } else { l.step } {
+                noted = true;
+                finish(level);
+            } else if !crate::is_off() && lasted >= second && !THROUGH.swap(true, Relaxed) {
+                log::step("2 of 3 goes well, as it did before: a map may come from now on");
+            }
         }
+        crate::tell_state();
         let now = Card::now(lists.is_some());
         if now != card {
             card = now;

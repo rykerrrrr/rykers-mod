@@ -290,6 +290,7 @@ impl Mesh {
         };
         (self.vertices.len() * size_of::<Vertex>() + self.indices.len() * 4 + extra + records) as u64
             + self.textures.iter().map(|t| t.bytes() as u64).sum::<u64>()
+            + self.textures.iter().skip(UNCOUNTED).map(|t| (t.bytes() as u64).next_multiple_of(STEP) - t.bytes() as u64).sum::<u64>()
     }
 
     /// Mesh 0: a 1 m cube centred on its origin, each face its own colour (+X red, -X dark red, +Y green, -Y dark
@@ -343,12 +344,29 @@ impl Mesh {
     }
 }
 
+/// How every refusal for size starts: the loader tells the mod "too big" then, not "broken" ([`too_big`]).
+const BIG: &str = "glb: too big: ";
+
+/// A reason of this reader that is about the file's size: making the same file again doesn't help.
+pub(crate) fn too_big(why: &str) -> bool {
+    why.starts_with(BIG)
+}
+
+/// Every texture is a piece of the card's memory of its own, and Windows gives those out in steps of this.
+const STEP: u64 = 64 << 10;
+/// So many textures were allowed before; what the steps waste is counted for those beyond (a map that fitted
+/// before still does).
+const UNCOUNTED: usize = 1024;
+
 /// Size limits a file must keep (DESIGN.md 4.2 / 7.1).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
     pub(crate) file_bytes: usize,
     pub(crate) vertices: usize,
     pub(crate) indices: usize,
+    /// Counted once for each picture in each of its uses ([`Use`]). Each takes one place of the table of pictures
+    /// (32768 for everything on the card, `gpu.rs`), nothing else has a size that goes by it: the bytes are what
+    /// protects the card ([`Limits::texture_bytes`], then the budget all maps share).
     pub(crate) textures: usize,
     pub(crate) texture_side: u32,
     pub(crate) nodes_visited: usize,
@@ -374,7 +392,7 @@ impl Default for Limits {
             file_bytes: 512 << 20,
             vertices: 4_000_000,
             indices: 12_000_000,
-            textures: 1024,
+            textures: 4096,
             texture_side: 4096,
             nodes_visited: 100_000,
             texture_bytes: 1 << 30,
@@ -562,7 +580,7 @@ impl Doc<'_> {
         }
         let count = a.get("count").and_then(Json::index).ok_or("glb: accessor without count")?;
         if count > max {
-            return Err(format!("glb: {count} indices (limit {max})"));
+            return Err(format!("{BIG}{count} indices (limit {max})"));
         }
         let size = match a.get("componentType").and_then(Json::index) {
             Some(5121) => 1,
@@ -803,7 +821,7 @@ pub(crate) fn read(bytes: &[u8], limits: &Limits) -> Result<Mesh, String> {
 /// [`read`], for a cell of a big map: where its shared pictures are, and the cap on every picture's size.
 pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::chunks::Pictures>) -> Result<Mesh, String> {
     if bytes.len() > limits.file_bytes {
-        return Err(format!("glb: {} bytes (limit {})", bytes.len(), limits.file_bytes));
+        return Err(format!("{BIG}{} bytes (limit {})", bytes.len(), limits.file_bytes));
     }
     if le32(bytes, 0) != Some(GLB_MAGIC) {
         return Err("glb: not a binary glTF (magic)".into());
@@ -871,14 +889,14 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
             return Err(format!("glb: image {img} is {mime} (only PNG is read)"));
         }
         if textures.len() >= limits.textures {
-            return Err(format!("glb: more than {} textures", limits.textures));
+            return Err(format!("{BIG}more than {} textures", limits.textures));
         }
         let shared = image.get("extras").and_then(|e| e.get("rykers_tex")).and_then(Json::str);
         if let (Some(name), Some(from)) = (shared, pictures) {
             let t = from.get(name, kind, limits)?;
             texel_bytes += t.bytes();
             if texel_bytes > limits.texture_bytes {
-                return Err(format!("glb: textures decode to more than {} MB", limits.texture_bytes >> 20));
+                return Err(format!("{BIG}textures decode to more than {} MB", limits.texture_bytes >> 20));
             }
             textures.push(t);
             let t = (textures.len() - 1) as u32;
@@ -893,7 +911,7 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
         let whole = level0 + level0 / 3 + 4;
         texel_bytes += if limits.compress { whole / 4 } else { whole };
         if texel_bytes > limits.texture_bytes {
-            return Err(format!("glb: textures decode to more than {} MB", limits.texture_bytes >> 20));
+            return Err(format!("{BIG}textures decode to more than {} MB", limits.texture_bytes >> 20));
         }
         textures.push(texture(&pic, kind, limits, pictures.and_then(super::chunks::Pictures::cap)));
         let t = (textures.len() - 1) as u32;
@@ -919,7 +937,7 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
     while let Some((n, parent, depth, part, variant)) = stack.pop() {
         visited += 1;
         if visited > limits.nodes_visited || depth > 256 {
-            return Err("glb: node tree too big or cyclic".into());
+            return Err(if depth > 256 { "glb: node tree too deep or cyclic".into() } else { format!("{BIG}more than {} nodes", limits.nodes_visited) });
         }
         let node = nodes.get(n).ok_or(format!("glb: no node {n}"))?;
         let m = mul(&parent, &node_matrix(node)?);
@@ -961,6 +979,9 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
             let attrs = prim.get("attributes").ok_or("glb: primitive without attributes")?;
             let room = limits.vertices - out.vertices.len();
             let Some(pos_acc) = attrs.get("POSITION").and_then(Json::index) else { continue };
+            if doc.list("accessors").get(pos_acc).and_then(|a| a.get("count")).and_then(Json::index).is_some_and(|n| n > room) {
+                return Err(format!("{BIG}more than {} vertices", limits.vertices));
+            }
             let pos = doc.floats(pos_acc, 3, room)?;
             let count = pos.len() / 3;
             let normals = attrs.get("NORMAL").and_then(Json::index).map(|a| doc.floats(a, 3, room)).transpose()?;
@@ -1010,7 +1031,7 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
                 return Err(format!("glb: index {bad} >= vertex count {count}"));
             }
             if out.indices.len() + idx.len() > limits.indices {
-                return Err(format!("glb: more than {} indices", limits.indices));
+                return Err(format!("{BIG}more than {} indices", limits.indices));
             }
             if flip {
                 for t in idx.chunks_mut(3) {
@@ -1279,3 +1300,97 @@ fn smooth_normals(vs: &mut [Vertex], idx: &[u32]) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> Limits {
+        Limits { materials: true, compress: true, ..Limits::default() }
+    }
+
+    /// A file of one triangle a material, `n` materials with a picture of their own each; `rough`: the same picture as
+    /// the roughness too.
+    fn many(n: usize, side: u32, rough: bool) -> Vec<u8> {
+        let mut bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let (mut views, mut images, mut textures, mut materials, mut prims) = (vec!["{\"buffer\":0,\"byteLength\":36}".to_string()], vec![], vec![], vec![], vec![]);
+        for i in 0..n {
+            let texel = [(i & 255) as u8, (i >> 8) as u8, 7, 255];
+            let png = png::encode(side, side, &texel.repeat((side * side) as usize), 0);
+            views.push(format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{}}}", bin.len(), png.len()));
+            bin.extend(png);
+            bin.resize(bin.len().next_multiple_of(4), 0);
+            images.push(format!("{{\"bufferView\":{},\"mimeType\":\"image/png\"}}", i + 1));
+            textures.push(format!("{{\"source\":{i}}}"));
+            let r = if rough { format!(",\"metallicRoughnessTexture\":{{\"index\":{i}}}") } else { String::new() };
+            materials.push(format!("{{\"pbrMetallicRoughness\":{{\"baseColorTexture\":{{\"index\":{i}}}{r}}}}}"));
+            prims.push(format!("{{\"attributes\":{{\"POSITION\":0}},\"material\":{i}}}"));
+        }
+        let mut j = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0}}],\"meshes\":[{{\"primitives\":[{}]}}],\"materials\":[{}],\"textures\":[{}],\"images\":[{}],\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}",
+            prims.join(","), materials.join(","), textures.join(","), images.join(","), views.join(","), bin.len()
+        )
+        .into_bytes();
+        j.resize(j.len().next_multiple_of(4), b' ');
+        let mut out = Vec::new();
+        for v in [GLB_MAGIC, 2, (28 + j.len() + bin.len()) as u32, j.len() as u32, CHUNK_JSON] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(j);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(CHUNK_BIN.to_le_bytes());
+        out.extend(bin);
+        out
+    }
+
+    #[test]
+    fn a_map_with_more_than_1024_pictures_loads() {
+        assert_eq!(read(&many(1038, 4, false), &limits()).unwrap().textures.len(), 1038);
+        assert_eq!(read(&many(4096, 4, false), &limits()).unwrap().textures.len(), 4096);
+    }
+
+    #[test]
+    fn a_picture_counts_once_for_each_use() {
+        assert_eq!(read(&many(2048, 4, true), &limits()).unwrap().textures.len(), 4096);
+        let why = read(&many(2049, 4, true), &limits()).unwrap_err();
+        assert!(too_big(&why) && why.contains("more than 4096 textures"), "{why}");
+        // Without materials only the colour is read.
+        assert_eq!(read(&many(2049, 4, true), &Limits { materials: false, ..limits() }).unwrap().textures.len(), 2049);
+    }
+
+    #[test]
+    fn too_big_and_broken_are_told_apart() {
+        let few = many(3, 4, false);
+        for l in [Limits { file_bytes: 100, ..limits() }, Limits { vertices: 8, ..limits() }, Limits { indices: 8, ..limits() }, Limits { textures: 2, ..limits() }, Limits { texture_bytes: 60, ..limits() }, Limits { nodes_visited: 0, ..limits() }] {
+            let why = read(&few, &l).unwrap_err();
+            assert!(too_big(&why), "{why}");
+        }
+        assert!(!too_big(&read(&few[..few.len() / 2], &limits()).unwrap_err()));
+        assert!(!too_big(&read(b"nothing of the kind", &limits()).unwrap_err()));
+    }
+
+    #[test]
+    fn the_bytes_still_protect_the_card() {
+        // Refused while the pictures are read, before the card hears of it.
+        let l = Limits { texture_bytes: 4 << 20, ..limits() };
+        assert!(too_big(&read(&many(64, 512, false), &l).unwrap_err()));
+        // The steps the card's memory is given out in count from the 1025th picture on: what fitted before still does.
+        let plain = |m: &Mesh| (m.vertices.len() * size_of::<Vertex>() + m.indices.len() * 4 + m.submeshes.len() * MATERIAL_RECORD + m.textures.iter().map(Texture::bytes).sum::<usize>()) as u64;
+        let (a, b) = (read(&many(1024, 4, false), &limits()).unwrap(), read(&many(1026, 4, false), &limits()).unwrap());
+        assert_eq!(a.gpu_bytes(), plain(&a));
+        assert_eq!(b.gpu_bytes(), plain(&b) + 2 * (STEP - b.textures[0].bytes() as u64));
+    }
+
+    /// `RYKERS_TEST_GLB=<file>[;<file>...] cargo test real_files -- --ignored --nocapture`: reads finished maps as the game does.
+    #[test]
+    #[ignore = "needs files"]
+    fn real_files() {
+        for p in std::env::var("RYKERS_TEST_GLB").expect("RYKERS_TEST_GLB").split(';') {
+            let started = std::time::Instant::now();
+            match read(&std::fs::read(p).unwrap(), &limits()) {
+                Ok(m) => println!("COUNT {} textures={} vertices={} indices={} parts={} gpu={} picture_bytes={} s={:.1}", p, m.textures.len(), m.vertices.len(), m.indices.len(), m.submeshes.len(), m.gpu_bytes(), m.textures.iter().map(Texture::bytes).sum::<usize>(), started.elapsed().as_secs_f32()),
+                Err(e) => println!("REFUSED {p} too_big={} {e}", too_big(&e)),
+            }
+        }
+    }
+}

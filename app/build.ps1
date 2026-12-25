@@ -1,6 +1,6 @@
 # Builds the app with the C# compiler that is part of Windows. Nothing is downloaded or installed.
 #   build.ps1 [-Edition public|friends]     out\<edition>\Rykers Mod.exe
-param([ValidateSet('public')][string]$Edition = 'public', [string]$Version = '1.0.0',
+param([ValidateSet('public')][string]$Edition = 'public', [string]$Version = '1.0.1',
     [string]$KeyFile = (Join-Path $PSScriptRoot 'update-key.txt'),  # the PUBLIC half of the owner's key, as in every pack. The private one is never needed here
     [string]$Icon = (Join-Path $PSScriptRoot 'rykers.ico'))
 $ErrorActionPreference = 'Stop'
