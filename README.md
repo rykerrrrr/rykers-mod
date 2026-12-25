@@ -4,6 +4,11 @@
 
 **A sandbox mode for GTA VI on PC.** Spawn anything, build with it, blow it up, and go back to your story when you're done.
 
+> [!NOTE]
+> **Windows Defender warning on the app?** Our app is new and not signed yet, and Defender's automatic check started flagging it on December 24. The files here are exactly the ones we published, and all of our code is open on this page for anyone to check. We're reporting it to Microsoft.
+>
+> Keep your antivirus on. If you'd rather not use the app, the "mods folder" download works without it and scans clean.
+
 [![Rykers Mod trailer: click to watch it with sound on YouTube](docs/media/trailer.gif)](https://youtu.be/wfDnfqd93zM)
 
 *Click the picture for the full trailer with sound.*
