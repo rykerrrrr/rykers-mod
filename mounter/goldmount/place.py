@@ -44,10 +44,33 @@ def choose(lo, hi, start, land, own_sea=False, floor=None):
     return r
 
 
+class _SafeUnpickler:
+    ALLOWED = {("builtins", n) for n in ("dict", "list", "tuple", "set", "frozenset", "int", "float", "str", "bytes", "bool", "complex")} | {("collections", "OrderedDict")}
+
+
+def _load_pickle(path):
+    import pickle
+    class U(pickle.Unpickler):
+        def find_class(self, module, name):
+            if (module, name) not in _SafeUnpickler.ALLOWED:
+                raise pickle.UnpicklingError("pickle: class not allowed (%s.%s)" % (module, name))
+            return super().find_class(module, name)
+    with open(path, "rb") as f:
+        return U(f).load()
+
+
 def land(spots):
     """The game's things above the water near the spot, with their tops (spots.py's rule: at most 600 m wide)."""
-    import os, pickle
-    X = pickle.load(open(os.path.join(spots.AG, "realmap1", "data", "index.pkl"), "rb")); B = pickle.load(open(os.path.join(spots.AG, "zbn", "boxes.pkl"), "rb"))
-    a = [v[0] + v[1] for v in B.values()] + [o["box"][12:18] for o in X]
-    return [(b[0], b[3], b[1], b[4], b[5]) for b in a if b[5] > 1 and max(b[3] - b[0], b[4] - b[1]) <= 600
-            and b[3] >= BOX[0] - 800 and b[0] <= BOX[1] + 800 and b[4] >= BOX[2] - 800 and b[1] <= BOX[3] + 800]
+    import os
+    ip, bp = os.path.join(spots.AG, "realmap1", "data", "index.pkl"), os.path.join(spots.AG, "zbn", "boxes.pkl")
+    if not (os.path.isfile(ip) and os.path.isfile(bp)):
+        return []
+    try:
+        X, B = _load_pickle(ip), _load_pickle(bp)
+        if not isinstance(X, list) or not isinstance(B, dict):
+            return []
+        a = [v[0] + v[1] for v in B.values()] + [o["box"][12:18] for o in X]
+        return [(b[0], b[3], b[1], b[4], b[5]) for b in a if b[5] > 1 and max(b[3] - b[0], b[4] - b[1]) <= 600
+                and b[3] >= BOX[0] - 800 and b[0] <= BOX[1] + 800 and b[4] >= BOX[2] - 800 and b[1] <= BOX[3] + 800]
+    except Exception:
+        return []

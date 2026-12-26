@@ -20,7 +20,7 @@ function Test-Stranger($rel, $class, $okHosts, [string]$zip) {  # returns lines 
     foreach ($k in ($rel.Keys | Sort-Object)) {
         if ($class[$k] -in 'film', 'python', 'icon' -or $k -match '^files\\(pack|tested)\.signed$') { continue }
         $b = [IO.File]::ReadAllBytes($rel[$k].FullName); $s = $latin.GetString($b)
-        $views = @($s); if ($k -match '\.(exe|dll|asi)$') { $views += [Text.Encoding]::Unicode.GetString($b), [Text.Encoding]::Unicode.GetString($b, 1, $b.Length - 1) }
+        $views = @($s); if ($k -match '\.(exe|dll|asi)$') { $views += [Text.Encoding]::Unicode.GetString($b); if ($b.Length -gt 1) { $views += [Text.Encoding]::Unicode.GetString($b, 1, $b.Length - 1) } }
         foreach ($v in $views) { foreach ($m in [regex]::Matches($v, '(?i)(?<=\b(https?|ftp)://)[a-z0-9][a-z0-9.-]*\.[a-z][a-z0-9-]+')) { $h = $m.Value.ToLowerInvariant(); if (-not @($okHosts + 'schemas.microsoft.com' + $script:okIn[$k] | Where-Object { $_ -and ($h -eq $_ -or $h.EndsWith(".$_")) })) { "hosts|$k ($h)" } } }
         if ($k -match '\.(txt|md|ps1|cmd)$' -and $k -notmatch '(^|\\)(props|COPYING)(\.txt)?$' -and $class[$k] -ne 'mounter') {
             $n = 0; foreach ($l in $s -split "`r?`n") { $n++; foreach ($r in $StrangerTexts) { if ($r[3] -and $k -match $r[3]) { continue }; if ($l -match $r[1]) { "$($r[0])|$k line $n ($($r[2]))" } } }
@@ -29,7 +29,7 @@ function Test-Stranger($rel, $class, $okHosts, [string]$zip) {  # returns lines 
         if ($k -eq "$mods\Sandbox.asi" -or $k -eq $appIs) { foreach ($v in $views) { if ($v -match '(?i)\bbottom (auto)?(save|slot)') { "savewords|$k (the bottom save: the newest is at the top)" } } }
         if ($k -eq "$mods\Sandbox.asi" -and $s -cmatch 'attempt to perform arithmetic') { "parts|$k (a script engine)" }
     }
-    if ($appIs) { $app = [Text.Encoding]::Unicode; $b = [IO.File]::ReadAllBytes($rel[$appIs].FullName); $all = $app.GetString($b) + "`n" + $app.GetString($b, 1, $b.Length - 1)
+    if ($appIs) { $app = [Text.Encoding]::Unicode; $b = [IO.File]::ReadAllBytes($rel[$appIs].FullName); $all = $app.GetString($b) + $(if ($b.Length -gt 1) { "`n" + $app.GetString($b, 1, $b.Length - 1) } else { '' })
         foreach ($k in $rel.Keys | Where-Object { $_ -match '^files\\PUT THESE IN YOUR MODS FOLDER\\[^\\]+\.(asi|dll)$' } | Sort-Object) { $f = Split-Path $k -Leaf; if ($all.IndexOf($f, [StringComparison]::OrdinalIgnoreCase) -lt 0) { "appfiles|The app doesn't know $f, so it can't install this pack" } } }
     foreach ($k in 'files\COPYING', "$mods\Rykers\COPYING.txt") { if ($rel[$k]) { $h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($latin.GetBytes($latin.GetString([IO.File]::ReadAllBytes($rel[$k].FullName)).Replace("`r", '')))).Replace('-', ''); if ($h -ne $StrangerGpl) { "licence|$k isn't the whole GPL 3 text" } } }
     if ($rel['files\CREDITS.md']) { $c = [IO.File]::ReadAllText($rel['files\CREDITS.md'].FullName); $own = @('Copyright (c) 2026 ACDevkit and the Kerosene contributors', 'Copyright (c) 2026 Ethan Aldrich'); if ($rel["$mods\RykersMapDraw.dll"]) { $own += 'Copyright (c) Microsoft Corporation' }  # MIT: both go along with every copy

@@ -231,8 +231,8 @@ sealed class Looker {
         try { string[] l = File.ReadAllLines(list); if (l.Length < 2 || !l[0].StartsWith("RYKERS PYTHON ")) return null; foreach (string x in l.Skip(1)) { string[] w = x.Split(new[] { ' ' }, 3); if (w.Length == 3) names.Add(PythonAt + w[2]); } return names; } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; }
     }
     public static List<string> StrangeIn(string mods, Pack k) {  // names below the mods folder
-        string at = Path.Combine(mods, PythonAt.TrimEnd('\\')); if (!Directory.Exists(at) || Files.IsLink(at)) return new List<string>();
-        try { return Directory.GetFiles(at, "*", SearchOption.AllDirectories).Where(f => Loadable.Contains(Path.GetExtension(f).ToLowerInvariant())).Select(f => f.Substring(mods.TrimEnd('\\').Length + 1)).Where(r => !k.Mod.ContainsKey(r)).ToList(); } catch (IOException) { return new List<string>(); } catch (UnauthorizedAccessException) { return new List<string>(); }
+        string relAt = PythonAt.TrimEnd('\\'), at = Path.Combine(mods, relAt); if (!Directory.Exists(at) || Files.IsLink(at) || Files.PathLink(mods, relAt)) return new List<string>();
+        try { return Files.All(at).Where(f => Loadable.Contains(Path.GetExtension(f).ToLowerInvariant())).Select(f => f.Substring(mods.TrimEnd('\\').Length + 1)).Where(r => !k.Mod.ContainsKey(r)).ToList(); } catch (IOException) { return new List<string>(); } catch (UnauthorizedAccessException) { return new List<string>(); }
     }
     static string[] Get(string dir, string what) { try { return Directory.Exists(dir) ? Directory.GetFiles(dir, what) : new string[0]; } catch (IOException) { return new string[0]; } catch (UnauthorizedAccessException) { return new string[0]; } }
     static string[] Dirs(string dir) { try { return Directory.Exists(dir) ? Directory.GetDirectories(dir).Where(d => !Files.IsLink(d)).ToArray() : new string[0]; } catch (IOException) { return new string[0]; } catch (UnauthorizedAccessException) { return new string[0]; } }
@@ -351,17 +351,17 @@ sealed class Looker {
     }
     static string When(DateTime t) { string h = t.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture); return t.Date == DateTime.Today ? "today at " + h : t.Date == DateTime.Today.AddDays(-1) ? "yesterday at " + h : t.ToString("d MMMM yyyy", System.Globalization.CultureInfo.InvariantCulture) + " at " + h; }
 
-    // A folder of ours inside the mods folder that is really a link to another place. That is fine for the mod's own things, but not if it leads into the saves, or if somebody's
-    // own files there have our names
+    // A folder of ours inside the mods folder that is really a link to another place. Nothing is put in, changed or taken out through a link; a link into the saves is said
+    // in its own words, so that the player knows why
     public string Linked(string mods, Pack k, HashSet<string> known) {
         List<string> data = null;
         foreach (string d in k.Mod.Keys.Select(f => Path.GetDirectoryName(f)).Concat(new[] { "Rykers", "Suits" }).Where(d => d != "").Distinct(StringComparer.OrdinalIgnoreCase)) {
             string at = mods; bool link = false; foreach (string x in d.Split('\\')) { at = Path.Combine(at, x); link |= Files.IsLink(at); }
             if (!link) continue;
             if (Files.InSaves(data ?? (data = p.DataPlaces()), at)) return "mods\\" + d + " is a link that leads into your saves, so I put nothing there. Take that link away, then press Install or Fix.";
-            if (d.StartsWith("Rykers", StringComparison.OrdinalIgnoreCase) && Signed.Number((TryText(Path.Combine(mods, @"Rykers\version.txt")) ?? "").Trim()) != null) continue;  // the mod's own folder, kept on another disk
             string f_ = k.Mod.Where(f => string.Equals(Path.GetDirectoryName(f.Key), d, StringComparison.OrdinalIgnoreCase) && File.Exists(Path.Combine(mods, f.Key)) && !Theirs(mods, f.Key, f.Value, known)).Where(f => { string h = Files.TryHash(Path.Combine(mods, f.Key)); return h != f.Value && !known.Contains(h); }).Select(f => f.Key).FirstOrDefault();
             if (f_ != null) return "mods\\" + d + " is a link to a folder of yours, and " + Path.GetFileName(f_) + " in it isn't from Rykers Mod. I leave your files alone. Take that link away, then press Install or Fix.";
+            return "mods\\" + d + " is a link to another folder, so I put nothing there. Take that link away, then press Install or Fix.";
         }
         return null;
     }

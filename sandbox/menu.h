@@ -6,6 +6,7 @@
 // the buttons are Rykers\icons\<key>.png (texture-kit\icons\build.py); one is read when its button first comes into view. Giving a weapon and the weather calls
 // follow spawn.cpp, weapons.cpp and weather.cpp of the MIT-licensed Kerosene (addon\kit\KEROSENE-LICENSE).
 namespace menu {
+bool guardOpen() { return ::door::g_open; }  // addon\making.h: in Sandbox the door is the guard
 #define MAKING_DIAG 1  // read-only logging, only next to SixM (addon\diag.h)
 #define MAKING_BUILTIN 1  // the ways to make things next to SixM (addon\builtin.h)
 #include "../addon/making.h"

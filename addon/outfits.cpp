@@ -101,7 +101,8 @@ int suitOf(uint32_t item) {  // which suit a piece is from; -1: none
 }
 bool isSuit(uint32_t item) { return suitOf(item) >= 0; }
 
-// What a file for textures says. Without it (or with the game's files changed some other way) there is only suit 1.
+// What a file for textures says. Without the joined file (g_pack) there are no suits at all, not even the game's own; with it only the ones its
+// suits() and ready() report are there (suit 1 is the game's own mascot suit).
 struct Textures {
     unsigned(*suits)() = nullptr;
     const char* (*name)(int) = nullptr;
@@ -155,7 +156,6 @@ constexpr uint32_t kBuild = 1794606036u, kImageSize = 0x0B06D000u;
 constexpr uint64_t kResolveRva = 0x0526E340, kMetaRva = 0x00FE83B0, kResidentRva = 0x019E4DD0, kRequestRva = 0x007A0E80;
 constexpr uint64_t kWearNative = 0x33E80177B03DA5B6ull, kTakeOffNative = 0xD91AA37E72B91618ull;
 constexpr uint64_t kGetOutfit = 0x8213FCAC2369AA2Bull, kSetOutfit = 0x12E2F421D207632Dull;
-constexpr uint64_t kModelNative = 0x6DEF2C9A2589560Cull, kRecordModelNative = 0x39FE8C2E5FF208F9ull;  // a ped's model, a lead's
 constexpr uint32_t kEcsOff = 0x9C, kCountOff = 0x160, kBlocksOff = 0x168, kEntrySize = 0x28, kItemOff = 0x50, kRecordOff = 0x08,
                    kRecordScan = 0x20, kMaxComponents = 512;
 const uint8_t kResolveSig[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8};
@@ -213,6 +213,7 @@ struct Worn { uint32_t item, cat; Key key; };  // key.lo 0: the game's record ho
 uint64_t g_base = 0;
 int g_ready = 0;         // 0 unchecked, 1 ready, -1 not usable
 bool g_faulted = false;  // a fault switches the addon off until the game restarts
+bool g_cleanup = false;  // allOver: putting things away while the guard is closed is the one allowed pass
 
 bool readable(uint64_t p, size_t n) {
     if (p < 0x10000 || p + n < p) return false;
@@ -261,7 +262,20 @@ bool canDress() {
                      same(kNopRva, kNopSig, sizeof kNopSig) && readable(g_base + kPedPoolRva, 8) ? 1 : -1;
     return ok > 0;
 }
+bool g_runs = false;  // init took its callbacks (also the off/aside notices), and shutdown has not run
+#define RYKERS_GUARD_ALIVE() g_runs
 #include "guard.h"  // the online guard: off unless single player on 1.0.2.1 under Vodka (docs\GOAL.md section 0)
+void allOver();  // what it does when it is taken out or the guard closes
+extern bool g_aside;  // aside.h: another outfit file runs instead
+// While false, nothing of the addon calls the game or touches its memory, except putting everything away in allOver().
+bool guardOpen() {
+    if (g_cleanup && door::g_open) return true;
+    if (g_faulted || !g_runs || g_aside || vguard::off() || ask::state() != ask::OPEN) {
+        door::g_open = false;
+        return false;
+    }
+    return true;
+}
 
 bool canSwap() {  // a man's body for Lucia, and her own back
     static int ok = 0;
@@ -274,18 +288,22 @@ bool canSwap() {  // a man's body for Lucia, and her own back
 
 // Plain functions: __try can't share one with C++ objects that need unwinding.
 uint64_t guardedResolve(const uint64_t* ref) {
+    if (!guardOpen()) return 0;
     __try { return reinterpret_cast<ResolveFn>(g_base + kResolveRva)(ref); }
     __except (EXCEPTION_EXECUTE_HANDLER) { g_faulted = true; return 0; }
 }
 uint64_t guardedMeta(uint32_t ecs) {
+    if (!guardOpen()) return 0;
     __try { return reinterpret_cast<MetaFn>(g_base + kMetaRva)(ecs); }
     __except (EXCEPTION_EXECUTE_HANDLER) { g_faulted = true; return 0; }
 }
 bool guardedResident(const uint8_t* key) {
+    if (!guardOpen()) return false;
     __try { return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key) != 0; }
     __except (EXCEPTION_EXECUTE_HANDLER) { g_faulted = true; return false; }
 }
 void guardedRequest(const uint8_t* key) {
+    if (!guardOpen()) return;
     alignas(16) uint8_t out[16] = {};
     alignas(16) float pos[4] = {};
     alignas(16) Delegate none[2] = {};
@@ -295,6 +313,7 @@ void guardedRequest(const uint8_t* key) {
 // Has the game dress him: in the {item, style} pairs given, or with none in its own record of his look.
 // 1 started, 0 the game said no (at *step), -1 a fault.
 int guardedDress(uint64_t ped, const uint32_t* refs, uint32_t count, int* step) {
+    if (!guardOpen()) return 0;
     __try {
         *step = 0;  // his slot in the ped pool
         const uint64_t pool = *reinterpret_cast<const uint64_t*>(g_base + kPedPoolRva);
@@ -327,6 +346,7 @@ int guardedDress(uint64_t ped, const uint32_t* refs, uint32_t count, int* step) 
 }
 // The number of a model by its 64-bit key; kNoModel: the game doesn't know it.
 uint32_t guardedModel(uint64_t key) {
+    if (!guardOpen()) return kNoModel;
     __try {
         uint32_t n = kNoModel;
         return reinterpret_cast<ModelFn>(g_base + kModelRva)(key, &n, 1) ? n & kNoModel : kNoModel;
@@ -334,6 +354,7 @@ uint32_t guardedModel(uint64_t key) {
 }
 // A model's look as a key. A fault here is only a "not now".
 bool guardedLook(uint32_t model, uint32_t index, uint8_t* key16) {
+    if (!guardOpen()) return false;
     __try {
         memset(key16, 0, 16);
         reinterpret_cast<LookFn>(g_base + kLookRva)(key16, model, index);
@@ -342,6 +363,7 @@ bool guardedLook(uint32_t model, uint32_t index, uint8_t* key16) {
 }
 // The whole look on: 1 taken, 0 not yet, -1 a fault.
 int guardedEquip(uint64_t ped, const uint8_t* key16) {
+    if (!guardOpen()) return 0;
     alignas(16) Delegate none[2] = {};
     __try {
         const uint64_t record = reinterpret_cast<OutfitFn>(g_base + kOutfitRva)(key16);
@@ -352,6 +374,7 @@ int guardedEquip(uint64_t ped, const uint8_t* key16) {
 }
 // The body the game goes by for a look (0x0537E320): a byte of its first part; 2 when it has none; -1 unreadable.
 int guardedType(uint64_t meta) {
+    if (!guardOpen()) return -1;
     __try {
         if (!readable(meta + kLooksCountOff, 12)) return -1;
         if (!*reinterpret_cast<const uint32_t*>(meta + kLooksCountOff)) return 2;
@@ -362,6 +385,7 @@ int guardedType(uint64_t meta) {
     } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 int guardedWorn(uint64_t meta, Worn* out) {
+    if (!guardOpen()) return -1;
     __try {
         if (!readable(meta + kCountOff, 8)) return -1;
         const uint32_t count = *reinterpret_cast<const uint32_t*>(meta + kCountOff);
@@ -396,11 +420,11 @@ int guardedWorn(uint64_t meta, Worn* out) {
 
 // ---- Jason and Lucia --------------------------------------------------------------------------------------------------
 // Their own ped, whoever you are playing as; an invalid one when they aren't in the world.
-Ped pedOf(int lead) { return PERSCHAR::_GET_PERSCHAR_PED_INDEX(PERSCHAR::VI_GET_PERSISTENT_CHARACTER(g_leads[lead].id)); }
+Ped pedOf(int lead) { return guardOpen() ? PERSCHAR::_GET_PERSCHAR_PED_INDEX(PERSCHAR::VI_GET_PERSISTENT_CHARACTER(g_leads[lead].id)) : Ped{}; }
 bool here(const Ped& p) { return p.valid() && ENTITY::DOES_ENTITY_EXIST(p) && !PED::IS_PED_DEAD_OR_DYING(p, TRUE); }
 
 uint64_t pedObject(const Ped& p) {
-    if (!usable() || !here(p)) return 0;
+    if (!guardOpen() || !usable() || !here(p)) return 0;
     alignas(16) const uint64_t ref[2] = {p.a, p.b};
     return guardedResolve(ref);
 }
@@ -413,6 +437,7 @@ uint64_t lookOf(const Ped& p) {
 int bodyType(const Ped& p) { const uint64_t meta = lookOf(p); return meta ? guardedType(meta) : -1; }
 bool wornBy(const Ped& p, std::vector<Worn>* out) {
     out->clear();
+    if (!guardOpen()) return false;
     const uint64_t meta = lookOf(p);
     if (!meta) return false;
     std::vector<Worn> buf(kMaxComponents);
@@ -424,20 +449,21 @@ bool wornBy(const Ped& p, std::vector<Worn>* out) {
 bool has(const std::vector<Worn>& v, uint32_t item) {
     return std::any_of(v.begin(), v.end(), [item](const Worn& w) { return w.item == item; });
 }
-bool putOn(const Ped& p, const Key& k) { return vh::invoke<BOOL>(kWearNative, p, k.lo, k.hi, TRUE) != FALSE; }
-void takeOff(const Ped& p, uint32_t item) { vh::invoke<void>(kTakeOffNative, p, item); }
+bool putOn(const Ped& p, const Key& k) { return guardOpen() && vh::invoke<BOOL>(kWearNative, p, k.lo, k.hi, TRUE) != FALSE; }
+void takeOff(const Ped& p, uint32_t item) { if (guardOpen()) vh::invoke<void>(kTakeOffNative, p, item); }
 
 // Asks the game for every piece and waits until they are in, or `seconds` pass. Worker fiber only.
 std::vector<char> load(const Ped& p, const std::vector<Key>& keys, double seconds) {
     std::vector<char> in(keys.size(), 0);
     const ULONGLONG t0 = GetTickCount64();
     ULONGLONG nextAsk = 0;
-    while (!g_faulted && here(p)) {
+    while (!g_faulted && guardOpen() && here(p)) {
         const ULONGLONG now = GetTickCount64();
         const bool ask = now >= nextAsk;
         if (ask) nextAsk = now + 1000;
         bool all = true;
         for (size_t i = 0; i < keys.size(); ++i) {
+            if (!guardOpen()) return in;
             if (in[i]) continue;
             alignas(16) uint8_t k[16] = {};
             memcpy(k, &keys[i].lo, 8);
@@ -452,22 +478,24 @@ std::vector<char> load(const Ped& p, const std::vector<Key>& keys, double second
     return in;
 }
 // The outfit the game holds for a lead on top of their wardrobe; 0: none.
-uint32_t heldOutfit(uint32_t id) { return nativeExists(kGetOutfit) ? uint32_t(vh::invoke<int>(kGetOutfit, id)) : 0u; }
+uint32_t heldOutfit(uint32_t id) { return guardOpen() && nativeExists(kGetOutfit) ? uint32_t(vh::invoke<int>(kGetOutfit, id)) : 0u; }
 void letHold(uint32_t id, uint32_t outfit) {
+    if (!guardOpen()) return;
     if (nativeExists(kSetOutfit)) vh::invoke<void>(kSetOutfit, id, outfit);
     logf("held outfit set to %08X", outfit);
 }
 // Jason's own model as it comes (its first look) on someone. Worker fiber only.
 bool wearMan(const Ped& p) {
+    if (!guardOpen()) return false;
     static uint64_t man = 0;
     const Ped j = pedOf(JASON);
-    if (const uint64_t k = j.valid() && ENTITY::DOES_ENTITY_EXIST(j) ? vh::invoke<uint64_t>(kModelNative, j) : 0) man = k;
-    if (!man) man = vh::invoke<uint64_t>(kRecordModelNative, kJason);
+    if (const uint64_t k = j.valid() && ENTITY::DOES_ENTITY_EXIST(j) ? ENTITY::GET_ENTITY_MODEL(j) : 0) man = k;
+    if (!man) man = PERSCHAR::_GET_PERSCHAR_MODEL_NAME(kJason);
     if (!man || !canSwap()) { logf("the man's look: %s", man ? "the game's routines aren't where 1.0.2.1 has them" : "Jason's model isn't known"); return false; }
     const uint32_t model = guardedModel(man);
     alignas(16) uint8_t key[16] = {};
     bool read = false;
-    for (int i = 0; i < 3 && !read && model != kNoModel; ++i) { if (i) WAIT(200); read = guardedLook(model, 0, key); }
+    for (int i = 0; i < 3 && !read && model != kNoModel; ++i) { if (i) WAIT(200); if (!guardOpen()) return false; read = guardedLook(model, 0, key); }
     uint32_t id = 0;
     memcpy(&id, key, 4);
     if (!read || !id) { logf("the man's look: model %016llX is number %X, look %08X", (unsigned long long)man, model, id); return false; }
@@ -475,9 +503,11 @@ bool wearMan(const Ped& p) {
     memcpy(&k.lo, key, 8);
     memcpy(&k.hi, key + 8, 4);
     const bool in = load(p, {k}, 10.0)[0] != 0;
+    if (!guardOpen()) return false;
     int r = 0;
-    for (int i = 0; i < 20 && !r && !g_faulted && here(p); ++i) {
+    for (int i = 0; i < 20 && !r && !g_faulted && guardOpen() && here(p); ++i) {
         if (i) WAIT(250);
+        if (!guardOpen()) return false;
         const uint64_t ped = pedObject(p);
         r = ped ? guardedEquip(ped, key) : 0;
     }
@@ -487,7 +517,7 @@ bool wearMan(const Ped& p) {
 // Look `index` of a model, as its id; false: it couldn't be read. A fault here is only a "no" (guardedLook). For the sandbox's tab Outfit (slots.h).
 bool lookId(uint64_t key, int index, uint32_t* id) {
     *id = 0;
-    if (!canSwap()) return false;
+    if (!guardOpen() || !canSwap()) return false;
     const uint32_t model = guardedModel(key);
     alignas(16) uint8_t k[16] = {};
     if (model == kNoModel || !guardedLook(model, uint32_t(index), k)) return false;
@@ -497,7 +527,7 @@ bool lookId(uint64_t key, int index, uint32_t* id) {
 // That whole look on somebody, as wearMan() does it: 1 taken, 0 refused, -1 a fault (the addon is off until a restart), -2 the look couldn't be read.
 // Worker fiber only.
 int lookOn(const Ped& p, uint64_t key, int index) {
-    if (!canSwap()) return 0;
+    if (!guardOpen() || !canSwap()) return 0;
     const uint32_t model = guardedModel(key);
     alignas(16) uint8_t k[16] = {};
     if (model == kNoModel || !guardedLook(model, uint32_t(index), k)) return -2;
@@ -508,9 +538,11 @@ int lookOn(const Ped& p, uint64_t key, int index) {
     memcpy(&kk.lo, k, 8);
     memcpy(&kk.hi, k + 8, 4);
     const bool in = load(p, {kk}, 10.0)[0] != 0;
+    if (!guardOpen()) return 0;
     int r = 0;
-    for (int i = 0; i < 20 && !r && !g_faulted && here(p); ++i) {
+    for (int i = 0; i < 20 && !r && !g_faulted && guardOpen() && here(p); ++i) {
         if (i) WAIT(250);
+        if (!guardOpen()) return 0;
         const uint64_t ped = pedObject(p);
         r = ped ? guardedEquip(ped, k) : 0;
     }
@@ -519,6 +551,7 @@ int lookOn(const Ped& p, uint64_t key, int index) {
 }
 // Has the game dress someone once, in these {item, style} pairs or from its own record. It lands some frames later.
 bool dressOnce(const Ped& p, const std::vector<uint32_t>& refs) {
+    if (!guardOpen()) return false;
     if (!canDress()) { logf("normal clothes: the game's dressing isn't where 1.0.2.1 has it"); return false; }
     const uint64_t ped = pedObject(p);
     int step = 0;
@@ -529,6 +562,7 @@ bool dressOnce(const Ped& p, const std::vector<uint32_t>& refs) {
 
 Ped jason() { return pedOf(JASON); }
 Ped played() {  // Jason or Lucia, whoever you are now; an invalid one if you are somebody else
+    if (!guardOpen()) return Ped{};
     const Ped me = PLAYER::PLAYER_PED_ID();
     for (int i = 0; i < kLeads; ++i)
         if (const Ped p = pedOf(i); here(p) && p == me) return p;
@@ -545,6 +579,7 @@ ULONGLONG g_busyUntil = 0;   // a job is running (a time, so a job that faults c
 // The whole-outfit id tried before this addon: if the game still holds it for him, let go of it. A real mission outfit
 // is never touched.
 void dropOldOverride(const Lead& L) {
+    if (!guardOpen()) return;
     if (nativeExists(kGetOutfit) && nativeExists(kSetOutfit) && uint32_t(vh::invoke<int>(kGetOutfit, L.id)) == kMascotOutfit) {
         vh::invoke<void>(kSetOutfit, L.id, 0u);
         logf("let go of an outfit from before");
@@ -569,19 +604,21 @@ int ownClothes(const std::vector<Worn>& v) {  // on his body: what decides wheth
 // His own clothes back on: from the game's record of his look, then by name. The game does it over some frames. The suit
 // can stay on under them: what a style doesn't want comes off later. Worker fiber only.
 bool redress(const Lead& L, const Ped& p, std::vector<Worn>* now) {
-    for (int way = 0; way < 2 && !g_faulted && here(p); ++way) {
+    for (int way = 0; way < 2 && guardOpen() && !g_faulted && here(p); ++way) {
         std::vector<uint32_t> refs;
         if (way) for (uint32_t it : L.own) { refs.push_back(it); refs.push_back(0); }
         if (way && refs.empty()) break;
         const bool r = dressOnce(p, refs);
         size_t last = 0;
         int still = 0;
-        for (int i = 0; r && i < 20 && (still < 2 || i < 7) && here(p); ++i) {  // at least a second: shoes can come after the shirt
+        for (int i = 0; r && i < 20 && guardOpen() && (still < 2 || i < 7) && here(p); ++i) {  // at least a second: shoes can come after the shirt
             WAIT(150);
+            if (!guardOpen()) return false;
             if (!wornBy(p, now)) return false;
             still = ownClothes(*now) && now->size() == last ? still + 1 : 0;
             last = now->size();
         }
+        if (!guardOpen()) return false;
         logf("normal clothes, %s: %s, %d on the body now, " W_SUIT " pieces still on: %X", way ? "by name" : "from the look",
              r ? "started" : "refused", ownClothes(*now), suitOnHim(*now));
         if (ownClothes(*now)) return true;
@@ -607,6 +644,7 @@ bool ownBack(const Lead& L, const Ped& p, std::vector<Worn>* now, bool exact);
 bool manClothes(const Lead& L, const Ped& p, std::vector<Worn>* now);
 // Puts one of them in a style. What comes back is what to tell the player.
 std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
+    if (!guardOpen()) return W_NAME ": switched off";
     const std::string name = L.name;
     const bool lucia = &L == &g_leads[LUCIA], bare = kStyles[style].bare;
     // Lucia's head stays on: under it is the man's, not hers.
@@ -639,7 +677,7 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
         if (!redress(L, p, &now)) return W_NAME ": Lucia couldn't be dressed first";
         for (const Worn& w : now) if (isSuit(w.item)) takeOff(p, w.item);
         WAIT(400);
-        return wornBy(p, &now) ? nullptr : unread.c_str();
+        return guardOpen() && wornBy(p, &now) ? nullptr : unread.c_str();
     };
     if (stays && !want) {  // the male body, with or without a suit, until it is changed back
         if (man < 0) return W_NAME ": Lucia's look is still loading. Try again in a moment";
@@ -673,6 +711,7 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
             else logf("%s NOT LOADED", kSuit[piece[k]].name);
         }
         if (g_faulted) return kObjects;
+        if (!guardOpen()) return W_NAME ": switched off";
         if (!here(p)) return W_NAME ": " + name + " left before it was ready";
         if (!in || ((want & BODY) && !(in & BODY))) return W_NAME ": the game didn't load " + name + "'s " W_SUIT ". Nothing was changed";
     }
@@ -687,6 +726,7 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
         if (g_faulted) return std::string(kObjects);
         for (const Worn& w : now) if (isSuit(w.item)) takeOff(p, w.item);
         WAIT(400);
+        if (!guardOpen()) return std::string(W_NAME ": switched off");
         if (!wornBy(p, &now)) return unread;
         return what + ". " + name + (dressed(who, now) ? " is in normal clothes" : "'s clothes are off: Player > Wardrobe > Put Clothes Back gives them back");
     };
@@ -712,7 +752,7 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
     }
 
     // 3: the suit's pieces on.
-    for (int round = 0; round < 2 && here(p); ++round) {
+    for (int round = 0; round < 2 && guardOpen() && here(p); ++round) {
         if ((suitOnHim(now, suit) & in) == in) break;
         if (round)  // another suit's piece in the way: off first
             for (const Worn& w : now)
@@ -720,8 +760,10 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
         for (size_t k = 0; k < keys.size(); ++k)
             if ((in & (1u << piece[k])) && !has(now, kSuit[piece[k]].item) && !putOn(p, keys[k])) logf("%s refused", kSuit[piece[k]].name);
         WAIT(600);
+        if (!guardOpen()) return W_NAME ": switched off";
         if (!wornBy(p, &now)) return unread;
     }
+    if (!guardOpen()) return W_NAME ": switched off";
     const unsigned least = want & BODY ? unsigned(BODY) : want;  // without any of these it didn't work
     if (want && !(suitOnHim(now, suit) & least)) {
         logf("%s: only %X of the " W_SUIT " stayed on, body type %d", L.name, suitOnHim(now, suit), bodyType(p));
@@ -753,6 +795,7 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
         if (away) takeOff(p, w.item);
     }
     WAIT(400);
+    if (!guardOpen()) return W_NAME ": switched off";
     if (!wornBy(p, &now)) return unread;
     const unsigned is = suitOnHim(now, suit), others = suitOnHim(now) & ~is;
     if (others) logf("another " W_SUIT "'s pieces still on: %X", others);
@@ -768,30 +811,36 @@ std::string wear(Lead& L, const Ped& p, int style, std::vector<Worn> now) {
 
 // ---- For the sandbox: somebody of Jason's model in one of the suits --------------------------------------------------------
 uint64_t leadModel(int lead) {
+    if (!guardOpen() || !usable()) return 0;
     const Ped j = pedOf(lead);
-    const uint64_t k = j.valid() && ENTITY::DOES_ENTITY_EXIST(j) ? vh::invoke<uint64_t>(kModelNative, j) : 0;
-    return k ? k : vh::invoke<uint64_t>(kRecordModelNative, g_leads[lead].id);
+    const uint64_t k = j.valid() && ENTITY::DOES_ENTITY_EXIST(j) ? ENTITY::GET_ENTITY_MODEL(j) : 0;
+    return k ? k : PERSCHAR::_GET_PERSCHAR_MODEL_NAME(g_leads[lead].id);
 }
 uint64_t manModel() { return leadModel(JASON); }
 // The suit on somebody who was just made; null: done. Worker fiber only.
 const char* dressOther(const Ped& p, int suit) {
+    if (!guardOpen()) return "Rykers Mod is off";
     if (!usable()) return "this game version isn't supported";
     if (!suitThere(suit) || (suit && !g_tex.build)) return "that " W_SUIT " isn't there";
     std::vector<Worn> now;
-    for (int i = 0; i < 40 && here(p) && (!wornBy(p, &now) || now.empty()); ++i) WAIT(100);
+    for (int i = 0; i < 40 && guardOpen() && here(p) && (!wornBy(p, &now) || now.empty()); ++i) WAIT(100);
+    if (!guardOpen()) return "Rykers Mod is off";
     if (now.empty()) return "his look didn't load";
     std::vector<Key> keys;
     for (const SuitPiece& s : kSuits[suit]) keys.push_back(keyFor(s.item, s.pack, 0));
     const std::vector<char> got = load(p, keys, 12.0);
+    if (!guardOpen()) return "Rykers Mod is off";
     if (g_faulted || !here(p)) return "the game objected";
     unsigned on = 0;
-    for (int round = 0; round < 3 && (on & 31u) != 31u && here(p); ++round) {
+    for (int round = 0; round < 3 && guardOpen() && (on & 31u) != 31u && here(p); ++round) {
         for (int i = 0; i < kPieces; ++i)
             if (got[size_t(i)] && !(on & (1u << i)) && !putOn(p, keys[size_t(i)])) logf("somebody in " W_SUIT " %d: %s refused", suit + 1, kSuits[suit][i].name);
         WAIT(500);
+        if (!guardOpen()) return "Rykers Mod is off";
         if (!wornBy(p, &now)) return "his look couldn't be read";
         on = suitOnHim(now, suit);
     }
+    if (!guardOpen()) return "Rykers Mod is off";
     if (!(on & BODY) || !(on & HEAD)) return "the " W_SUIT " wouldn't go on";
     int off = 0;
     for (const Worn& w : now)
@@ -804,11 +853,12 @@ void chosen(int lead, int style);  // keep.h
 void keptNow(int lead, const Ped& p, int style);
 
 void KEROSENE_CALL job(void*) {
+    if (!guardOpen()) return;
     const Ped me = PLAYER::PLAYER_PED_ID();
     if (!usable()) {
         notify(W_NAME ": this game version isn't supported");
         for (Lead& L : g_leads) { L.want = kStay; L.pending = false; }
-        g_busyUntil = 0;
+        if (guardOpen()) g_busyUntil = 0;
         return;
     }
     Ped ped[kLeads];
@@ -817,7 +867,7 @@ void KEROSENE_CALL job(void*) {
     std::string said, away;
     auto add = [](std::string& to, const std::string& s, const char* between) { to += (to.empty() ? "" : between) + s; };
     int asked = 0, first = -1;  // first: whose style the other one follows when the next one is asked for: the one you play
-    for (int i = 0; i < kLeads; ++i) {
+    for (int i = 0; i < kLeads && guardOpen(); ++i) {
         ped[i] = pedOf(i);
         there[i] = here(ped[i]);
         if (g_leads[i].want == kStay) continue;
@@ -829,13 +879,14 @@ void KEROSENE_CALL job(void*) {
             g_leads[i].pending = false;
         } else if (there[i] && (first < 0 || ped[i] == me)) first = i;
     }
+    if (!guardOpen()) return;
     if (first >= 0) {
         int next = nextStyle(suitOnHim(now[first]), dressed(first, now[first]));  // by what is really worn: a mission may have changed it
         if (first == LUCIA && next == 3) next = kOff;  // there is no "head off" for her
         for (Lead& L : g_leads) if (L.want == kNext) L.want = next;
     }
     bool fetching = false;
-    for (int i = 0; i < kLeads && !g_faulted; ++i) {
+    for (int i = 0; i < kLeads && !g_faulted && guardOpen(); ++i) {
         Lead& L = g_leads[i];
         if (L.want == kStay) continue;
         if (!there[i]) {
@@ -859,13 +910,16 @@ void KEROSENE_CALL job(void*) {
         if (style == kOff && !had && clothed && i != first && !(i == LUCIA && g_swap.on && !manStays())) continue;  // nothing to do, and not who it was about
         if (style != kOff && !had && !fetching) { fetching = true; notify("Fetching the " W_FETCH "..."); }
         add(said, wear(L, ped[i], style, now[i]), ". ");
+        if (!guardOpen()) return;
         keptNow(i, ped[i], style);
     }
+    if (!guardOpen()) return;
     if (!away.empty()) add(said, away + (away.find(" and ") == std::string::npos ? " isn't around, and changes on showing up" : " aren't around, and change on showing up"), ". ");
     if (!said.empty()) notify(said.c_str());
-    g_busyUntil = 0;
+    if (guardOpen()) g_busyUntil = 0;
 }
 void start() {
+    if (!guardOpen()) return;
     g_busyUntil = GetTickCount64() + 60000;
     if (g_api->post_job(g_api->context, W_NAME, job, nullptr) != KEROSENE_OK) {
         g_busyUntil = 0;
@@ -880,6 +934,7 @@ bool concerns(int lead) {
 }
 // The next style, or one from the menu.
 void askStyle(int style) {
+    if (!guardOpen()) return;
     if (GetTickCount64() < g_busyUntil) return logf("still changing: that press doesn't count");
     bool waiting = false, around = false;
     for (int i = 0; i < kLeads; ++i) {
@@ -896,6 +951,7 @@ void askStyle(int style) {
 // One style, whatever they have on. A press during a change isn't lost (the last one counts), and one while waiting for
 // someone keeps waiting.
 void askFor(int style, int only = -1) {
+    if (!guardOpen()) return;
     const bool busy = GetTickCount64() < g_busyUntil;
     if (busy) logf("still changing: %s comes next", style == kSameStyle ? "the other " W_SUIT "" : kStyles[style].name);
     for (int i = 0; i < kLeads; ++i) {
@@ -909,9 +965,9 @@ void askFor(int style, int only = -1) {
 #include "keep.h"
 #include "patch.h"
 #include "slots.h"
-void KEROSENE_CALL bodyRow(void* man) { if (const char* const why = pickBody(man != nullptr)) notify((std::string(W_NAME ": ") + why).c_str()); }
-void KEROSENE_CALL setInStory(void*, int32_t on) { g_inStory = on != 0; g_adopt = g_inStory; }
-void KEROSENE_CALL setInMissions(void*, int32_t on) { g_inMissions = on != 0; }
+void KEROSENE_CALL bodyRow(void* man) { if (!guardOpen()) return; if (const char* const why = pickBody(man != nullptr)) notify((std::string(W_NAME ": ") + why).c_str()); }
+void KEROSENE_CALL setInStory(void*, int32_t on) { if (!guardOpen()) return; g_inStory = on != 0; g_adopt = g_inStory; }
+void KEROSENE_CALL setInMissions(void*, int32_t on) { if (!guardOpen()) return; g_inMissions = on != 0; }
 constexpr ULONGLONG g_peeUntil = 0;  // no pee break in the public build
 void peeStop(const char*) {}
 
@@ -961,7 +1017,8 @@ bool offBike(const Ped& p) {
     PED::KNOCK_PED_OFF_VEHICLE(p);
     if (g_limpSafe) ENTITY::SET_ENTITY_INVINCIBLE(p, TRUE);  // after the game's check, before anything moves
     int i = 0;
-    for (; i < 16 && here(p) && riding(p); ++i) WAIT(50);
+    for (; i < 16 && guardOpen() && here(p) && riding(p); ++i) WAIT(50);
+    if (!guardOpen()) return false;
     bool off = here(p) && !riding(p);
     logf("ragdoll: %s, %s after %d ms", bike ? "on a bike" : "in a vehicle", off ? "knocked off" : "still on it", i * 50);
     if (off || !bike || !here(p)) return off;
@@ -970,6 +1027,7 @@ bool offBike(const Ped& p) {
     v.x *= speed; v.y *= speed; v.z *= speed;
     TASK::CLEAR_PED_TASKS_IMMEDIATELY(p, FALSE, FALSE);
     WAIT(0);
+    if (!guardOpen()) return false;
     off = here(p) && !riding(p);
     if (off) ENTITY::SET_ENTITY_VELOCITY(p, v);
     logf("ragdoll: taken off the bike: %s", off ? "yes" : "no");
@@ -990,8 +1048,10 @@ void limpOver(const char* why) {
     g_limpSafe = false;
 }
 void KEROSENE_CALL limpJob(void*) {
+    if (!guardOpen()) return;
     const Ped p = played();
     const char* why = nullptr;
+    if (!guardOpen()) return;
     if (!usable()) notify(W_NAME ": this game version isn't supported");
     else if (!here(p)) notify("Ragdoll: only while you're playing as Jason or Lucia");
     else if ((why = limpBlocked(p)) != nullptr) {
@@ -1007,18 +1067,20 @@ void KEROSENE_CALL limpJob(void*) {
         g_limpSeen = false;
         const bool onIt = riding(p), off = !onIt || offBike(p);
         if (g_limpSafe && here(p)) ENTITY::SET_ENTITY_INVINCIBLE(p, TRUE);
-        const bool sent = off && here(p) && knock(p);
-        for (int i = 0; sent && i < 12 && !g_limpSeen && here(p); ++i) {
+        const bool sent = off && guardOpen() && here(p) && knock(p);
+        for (int i = 0; sent && i < 12 && !g_limpSeen && guardOpen() && here(p); ++i) {
             WAIT(50);
+            if (!guardOpen()) break;
             g_limpSeen = PED::IS_PED_RAGDOLL(p) != FALSE;
         }
+        if (!guardOpen()) return;
         logf("ragdoll: %s", g_limpSeen ? "down" : sent ? "sent, not seen limp yet" : "the game said no");
         if (!sent) {
             limpOver("didn't go down");
             notify(off ? "Ragdoll: the game said no. Is No Ragdoll on in the F4 menu?" : "Ragdoll: no falling off this vehicle");
         }
     }
-    g_busyUntil = 0;
+    if (guardOpen()) g_busyUntil = 0;
 }
 void limpUp(const Ped& p, const char* why) {
     logf("ragdoll: stood up (%s)", why);
@@ -1026,6 +1088,7 @@ void limpUp(const Ped& p, const char* why) {
     g_limpSeen = true;  // so the watch ends it as soon as he is up
 }
 void askLimp() {
+    if (!guardOpen()) return;
     if (GetTickCount64() < g_busyUntil) return logf("still changing: that press doesn't count");
     // Already down, by this or by the game: on his feet.
     const Ped p = played();
@@ -1056,13 +1119,17 @@ void limpWatch(ULONGLONG now) {
 // back. LarpCity's window has no use for it. Posted keys don't reach GetAsyncKeyState.
 void undoSensitivity() {
     const HWND w = GetForegroundWindow();
+    DWORD pid = 0;
+    if (!w) return;
+    GetWindowThreadProcessId(w, &pid);
+    if (pid != GetCurrentProcessId()) return;  // never post keys to another program's window
     PostMessageW(w, WM_KEYDOWN, VK_OEM_4, 0x001A0001);
     PostMessageW(w, WM_KEYUP, VK_OEM_4, LPARAM(0xC01A0001u));
 }
-void KEROSENE_CALL pickLimp(void*) { askLimp(); }
+void KEROSENE_CALL pickLimp(void*) { if (!guardOpen()) return; askLimp(); }
 #include "outbreak.h"
 
-void KEROSENE_CALL pick(void* user) { askStyle(int(reinterpret_cast<intptr_t>(user))); }
+void KEROSENE_CALL pick(void* user) { if (!guardOpen()) return; askStyle(int(reinterpret_cast<intptr_t>(user))); }
 
 // ---- Key and menu -----------------------------------------------------------------------------------------------------
 bool gameInFront() {
@@ -1071,10 +1138,22 @@ bool gameInFront() {
     return pid == GetCurrentProcessId();
 }
 #include "aside.h"  // never two of these at once: the public one steps aside for the friends'
-void allOver();  // what it does when it is taken out
 void KEROSENE_CALL tick(void*, double dt) {  // both guards first; the version guard asks the game only through the open door
-    if (vguard::g_why || !ask::open(allOver, [](const char* s) { notify(s); }) || vguard::tick()) return;
-    if (aside::tick()) return;
+    if (!g_runs || g_faulted) { door::g_open = false; return; }  // shut down (g_runs = false) or faulted: no game calls, no state changes
+    static bool running = false;
+    const bool open = ask::open(allOver, [](const char* s) { notify(s); });
+    const bool checking = !open && !vguard::g_why && ask::state() == ask::CHECKING;  // transient re-check: stay closed this frame, keep effects
+    if (!open || vguard::g_why || vguard::tick()) {
+        if (running && !checking) { allOver(); running = false; }
+        door::g_open = false;
+        return;
+    }
+    if (aside::tick()) {
+        if (running) { allOver(); running = false; }
+        door::g_open = false;
+        return;
+    }
+    running = true;
     if (GetTickCount64() >= g_busyUntil) {
         bool more = false;
         for (Lead& L : g_leads) if (L.next != kStay) { L.want = L.next; L.next = kStay; more = true; }
@@ -1091,20 +1170,20 @@ void KEROSENE_CALL tick(void*, double dt) {  // both guards first; the version g
     if ((g_leads[JASON].pending || g_leads[LUCIA].pending) && now >= nextLook && now >= g_busyUntil) {
         nextLook = now + 2000;
         for (int i = 0; i < kLeads; ++i)
-            if (g_leads[i].pending && here(pedOf(i))) { start(); break; }  // still away: keeps waiting, without another word
+            if (g_leads[i].pending && guardOpen() && here(pedOf(i))) { start(); break; }  // still away: keeps waiting, without another word
     }
 }
 void forget() { for (Lead& L : g_leads) { L.pending = false; L.want = L.next = kStay; } }
 void KEROSENE_CALL status(void*, char* out, uint32_t n) { snprintf(out, n, "%s", g_last); }
-bool g_runs = false;  // started, and not switched off
-bool resting() { return vguard::off() || ask::state() == ask::OFF || g_aside; }
-void KEROSENE_CALL effectsOff(void*, const KeroEventV1*) { if (resting()) return; forget(); for (Kept& g : g_kept) g.gave = true; peeStop("effects off"); limpOver("effects off"); outbreak::stop("effects off", false); }
+bool resting() { return !g_runs || g_faulted || vguard::off() || ask::state() != ask::OPEN || g_aside; }  // also after shutdown: exports must not change state
+void KEROSENE_CALL effectsOff(void*, const KeroEventV1*) { if (resting() || !guardOpen()) return; forget(); for (Kept& g : g_kept) g.gave = true; peeStop("effects off"); limpOver("effects off"); outbreak::stop("effects off", false); }
 }  // namespace
 
 #include "skins.h"
+constexpr int kMaxExportList = 512;  // the most keys or entries an export takes or writes
 extern "C" {
 // The sandbox (sandbox\suits.h) finds these by name. Worker fiber only.
-__declspec(dllexport) uint64_t RykersSuitModel() { if (resting()) return 0; return manModel(); }
+__declspec(dllexport) uint64_t RykersSuitModel() { if (resting() || !usable()) return 0; return manModel(); }
 __declspec(dllexport) const char* RykersDress(uint64_t a, uint64_t b, int suit) { if (resting()) return "Rykers Mod is off";
     if (suit < 0 || suit >= kSuitCount) return "there is no such " W_SUIT "";
     Ped p;
@@ -1113,20 +1192,24 @@ __declspec(dllexport) const char* RykersDress(uint64_t a, uint64_t b, int suit) 
     return dressOther(p, suit);
 }
 // Since 1.25, for friends (looks.h). RykersLook may be called on any frame, the others on a worker fiber.
-__declspec(dllexport) uint64_t RykersLeadModel(int lead) { if (resting()) return 0; return lead == JASON || lead == LUCIA ? leadModel(lead) : 0; }
-__declspec(dllexport) int RykersLook(uint64_t a, uint64_t b, uint8_t* out, int most, int* body) { if (resting()) return 0;
+__declspec(dllexport) uint64_t RykersLeadModel(int lead) { if (resting() || !usable()) return 0; return lead == JASON || lead == LUCIA ? leadModel(lead) : 0; }
+__declspec(dllexport) int RykersLook(uint64_t a, uint64_t b, uint8_t* out, int most, int* body) {
+    if (resting()) return 0;
+    if (!out || !body || most < 0 || most > kMaxExportList) return -1;
     Ped p;
     p.a = a;
     p.b = b;
     return lookList(p, out, most, body);
 }
 __declspec(dllexport) const char* RykersWear(uint64_t a, uint64_t b, const uint8_t* keys, int n, int body) { if (resting()) return "Rykers Mod is off";
+    if (!keys || n < 0 || n > kMaxExportList) return "that isn't clothing";
     Ped p;
     p.a = a;
     p.b = b;
     return wearList(p, keys, n, body);
 }
 __declspec(dllexport) int RykersLacks(uint64_t a, uint64_t b, const uint8_t* keys, int n, int body) { if (resting()) return 0;  // any frame
+    if (!keys || n < 0 || n > kMaxExportList) return 0;
     Ped p;
     p.a = a;
     p.b = b;
@@ -1146,7 +1229,7 @@ __declspec(dllexport) int RykersZombiesSkip() { if (resting()) return 0;
     outbreak::skipAhead(nullptr);
     return 1;
 }
-__declspec(dllexport) int RykersZombiesEnd() { if (resting()) return 0;
+__declspec(dllexport) int RykersZombiesEnd() { if (resting() || !usable()) return 0;
     if (!outbreak::g_on) return 0;
     outbreak::stop("the spawn menu", false);
     return 1;
@@ -1154,9 +1237,9 @@ __declspec(dllexport) int RykersZombiesEnd() { if (resting()) return 0;
 __declspec(dllexport) int RykersRest(int on) { if (resting()) return 0; outbreak::g_rest = on != 0; return 1; }  // since 1.27: the zombies stand still with everybody else
 // Since 1.27, for the spawn menu's tabs Outfit and Player Model (sandbox\outfit.h); on any frame. Where a text comes back: why not, null: it's on its way.
 __declspec(dllexport) int RykersOutfits() { if (resting()) return 0; return 2; }  // which version of these there is: 2 (1.28) has the clothes below as well
-__declspec(dllexport) const char* RykersSuitOf(int lead, int nth, int* suit) { if (resting()) return nullptr; return suitNamed(lead, nth, suit); }
+__declspec(dllexport) const char* RykersSuitOf(int lead, int nth, int* suit) { if (resting() || !suit) return nullptr; return suitNamed(lead, nth, suit); }
 __declspec(dllexport) const char* RykersStyleOf(int lead, int style) { if (resting()) return nullptr; return styleNamed(lead, style); }
-__declspec(dllexport) int RykersOutfitNow(int lead, int* out, int n) { if (resting()) return 0; return outfitNow(lead, out, n); }
+__declspec(dllexport) int RykersOutfitNow(int lead, int* out, int n) { if (resting() || !out || n < 6) return 0; return outfitNow(lead, out, n); }
 __declspec(dllexport) const char* RykersOutfitPick(int lead, int suit, int style) { if (resting()) return "Rykers Mod is off"; return pickOutfit(lead, suit, style); }
 __declspec(dllexport) const char* RykersBodyPick(int man) { if (resting()) return "Rykers Mod is off"; return pickBody(man != 0); }
 __declspec(dllexport) void RykersOutfitKeep(int on) { if (resting()) return; keepOn(on); }  // sandbox is on: said every second or so
@@ -1164,10 +1247,11 @@ __declspec(dllexport) void RykersOutfitKeep(int on) { if (resting()) return; kee
 // frame, the others on a worker fiber. Where a text comes back: why not; null: done.
 __declspec(dllexport) int RykersWornNow(uint64_t a, uint64_t b, uint8_t* out, int most) {
     if (resting()) return -1;
+    if (!out || most < 0 || most > kMaxExportList) return -1;
     Ped p;
     p.a = a;
     p.b = b;
-    return out && most >= 0 ? wornNow(p, out, most) : -1;
+    return wornNow(p, out, most);
 }
 __declspec(dllexport) int RykersSlotOf(uint32_t cat) { if (resting()) return 0; return slotOf(cat); }
 __declspec(dllexport) const char* RykersSlotWear(uint64_t a, uint64_t b, const uint8_t* key12) {
@@ -1184,7 +1268,7 @@ __declspec(dllexport) const char* RykersSlotOff(uint64_t a, uint64_t b, uint32_t
     p.b = b;
     return slotOff(p, item);
 }
-__declspec(dllexport) int RykersLooksOf(uint64_t model, int most) { if (resting()) return 0; return looksOf(model, most); }
+__declspec(dllexport) int RykersLooksOf(uint64_t model, int most) { if (resting() || !usable()) return 0; return looksOf(model, most); }
 __declspec(dllexport) const char* RykersLookWear(uint64_t a, uint64_t b, uint64_t model, int index) {
     if (resting()) return "Rykers Mod is off";
     Ped p;
@@ -1201,7 +1285,7 @@ __declspec(dllexport) const char* RykersKeyUsed(int vk) {
 }
 // The ragdoll for the sandbox's key (sandbox\ragdollkey.h). key: which one was pressed, for the sound of the mouse in undoSensitivity.
 __declspec(dllexport) void RykersRagdoll(int key) {
-    if (!g_runs || resting()) return;
+    if (!g_runs || resting() || !guardOpen()) return;
     if (key == VK_OEM_6) undoSensitivity();
     askLimp();
 }
@@ -1224,6 +1308,7 @@ __declspec(dllexport) void RykersSuitsLeave(const RykersSuitPackV1* p) {
 // 2 which they wore before the first change; -1 not known, -2 not them (the player, Jason, Lucia, the suits), -3 not this game version. RykersSkin: null, on.
 __declspec(dllexport) int RykersSkins(uint64_t a, uint64_t b, int what) {
     if (!g_runs || resting()) return -1;
+    if (!usable()) return -3;
     Ped p;
     p.a = a;
     p.b = b;
@@ -1231,6 +1316,7 @@ __declspec(dllexport) int RykersSkins(uint64_t a, uint64_t b, int what) {
 }
 __declspec(dllexport) const char* RykersSkin(uint64_t a, uint64_t b, int look) {
     if (!g_runs || resting()) return "not now";
+    if (!usable()) return "this game version isn't supported";
     Ped p;
     p.a = a;
     p.b = b;
@@ -1247,8 +1333,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_info(KeroseneAddonInfoV1* o
 KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* api) {
     if (api->abi_major != KEROSENE_ADDON_ABI_MAJOR || !KEROSENE_API_HAS(api, item_set_saved)) return KEROSENE_UNSUPPORTED_ABI;
     g_api = api;
-    if (vguard::start(api, W_PAGE, nullptr)) return KEROSENE_OK;  // off: one F4 row says why, and nothing else of the addon runs
-    if (aside::start()) return KEROSENE_OK;
+    if (vguard::start(api, W_PAGE, allOver)) { g_runs = true; return KEROSENE_OK; }  // off: one F4 row says why, and nothing else of the addon runs
+    if (aside::start()) { g_runs = true; return KEROSENE_OK; }
     void* c = api->context;
     const KeroMenu page = api->menu_create(c, W_PAGE);
     vguard::keep(page);
@@ -1258,6 +1344,8 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
     api->add_action(c, page, "Lucia: Male Body", "She keeps the male body until you pick Herself.", bodyRow, reinterpret_cast<void*>(intptr_t(1)));
     api->add_action(c, page, "Lucia: Herself", "Her own body and clothes.", bodyRow, nullptr);
     api->add_action(c, page, "Ragdoll", "You go limp, unhurt, and get up by yourself. Again: up at once. Its key is ] until you change it: Options, Ragdoll Key, in the spawn menu.", pickLimp, nullptr);
+    api->item_set_saved(c, api->add_toggle(c, page, "In Story", "Keep the suit and the male body on in the story too, and put them back when the game changes them. Off: nothing is kept outside the sandbox.", 0, setInStory, nullptr), 1);
+    api->item_set_saved(c, api->add_toggle(c, page, "In Missions", "Keep them on during missions too, over a mission's own clothes. Off: a mission's outfit waits instead.", 0, setInMissions, nullptr), 1);
     api->add_action(c, page, "Zombie Outbreak: Stop It All", "Zombies, police, groups, fires and wrecks gone, the power and the traffic back, and people calm again.", outbreak::pickStop, nullptr);
     api->add_action(c, page, "Zombie Outbreak: Skip Ahead", "On to the next stage at once. At the last one: the power goes for good.", outbreak::skipAhead, nullptr);
     api->add_info(c, page, "Zombie Outbreak: Now", "How far it is.", outbreak::status, nullptr);
@@ -1283,17 +1371,24 @@ KEROSENE_EXPORT int32_t KEROSENE_CALL kerosene_addon_init(const KeroseneApiV1* a
 }
 }
 namespace {
-void allOver() {
+void allOver() {  // idempotent: also called when the guard closes and on shutdown
+    const bool was = g_cleanup;
+    g_cleanup = true;
+    const door::Through through;  // putting things away may call the game even though the guard isn't open
     forget();
     limpOver("switched off"); outbreak::stop("switched off", false); outbreak::letGoKarma();
+    g_cleanup = was;
 }
 }  // namespace
 extern "C" {
 KEROSENE_EXPORT void KEROSENE_CALL kerosene_addon_shutdown(void) {
+    const bool ran = g_runs;
     g_runs = false;
     g_pack = nullptr, g_tex = {};
-    if (g_aside) return;
-    if (!vguard::shutdown(nullptr)) allOver();
+    if (g_aside) { door::g_open = false; return; }
+    const bool cut = vguard::shutdown(nullptr);
+    if (ran && !g_faulted && (!cut || vguard::g_why != vguard::NONE)) allOver();
+    door::g_open = false;
 }
 }
 RYKERS_PUBLIC_MARK  // sandbox\public.h, through guard.h

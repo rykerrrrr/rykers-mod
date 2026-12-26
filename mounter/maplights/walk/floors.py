@@ -29,18 +29,52 @@ PY = sys.executable
 sys.path.insert(2, os.path.join(AG, "colmount", "tools"))
 
 
+def safe_rel(n, end=None):
+    if not isinstance(n, str) or len(n) < 5 or len(n) >= 192 or n.startswith("/") or "\\" in n or ":" in n:
+        return False
+    if end is not None and not n.endswith(end):
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "_-./ ") for c in n):
+        return False
+    return all(p not in ("", ".", "..") for p in n.split("/"))
+
+
+def safe_name(n):
+    return isinstance(n, str) and 0 < len(n) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in n)
+
+
+def inside(root, path):
+    try:
+        r, p = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    return p == r or p.startswith(r + os.sep)
+
+
 def maps():
     out = []
     for line in open(MAPS, encoding="ascii"):
         if not line.startswith("map "):
             continue
-        f = line[4:].rstrip("\n").split("|")
-        out.append({"name": f[0], "chap": f[1], "glb": f[2], "at": [float(x) for x in f[6].split()], "start": [float(x) for x in f[7].split()]})
+        f = line[4:].rstrip("\r\n").split("|")
+        if len(f) != 11 or not safe_name(f[0]) or not safe_rel(f[2], ".glb"):
+            continue
+        try:
+            at, start = [float(x) for x in f[6].split()], [float(x) for x in f[7].split()]
+        except ValueError:
+            continue
+        out.append({"name": f[0], "chap": f[1], "glb": f[2], "at": at, "start": start})
     return out
 
 
 def floor_path(m):
-    return os.path.join(OUT, *os.path.dirname(m["glb"]).split("/"), m["name"] + ".rfloor")
+    if not safe_name(m.get("name")) or not safe_rel(m.get("glb"), ".glb"):
+        raise ValueError("bad map name or path")
+    d = [x for x in os.path.dirname(m["glb"]).split("/") if x]
+    p = os.path.join(OUT, *d, m["name"] + ".rfloor")
+    if not inside(OUT, p):
+        raise ValueError("floor path is outside the mesh folder")
+    return p
 
 
 def games_of(m):
@@ -127,6 +161,8 @@ def nearest_within(P, Q, r):
 def check(m):
     import numpy as np
     import mapfloor
+    if not safe_name(m.get("name")) or not safe_rel(m.get("glb"), ".glb") or not inside(OUT, os.path.join(OUT, *m["glb"].split("/"))):
+        raise ValueError("bad map name or path")
     r = mapfloor.read(floor_path(m))
     V, T = np.asarray(r["verts"], np.float64), r["tris"]
     shift = np.array(r["shift"], np.float64)
@@ -177,6 +213,8 @@ def check(m):
 
 def one(name, only_check=False):
     import mapfloor
+    if not safe_name(name):
+        raise ValueError("bad map name")
     m = next(x for x in maps() if x["name"] == name)
     out = {"name": name, "glb": m["glb"], "file": floor_path(m)}
     t0 = time.perf_counter()

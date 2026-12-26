@@ -152,7 +152,6 @@ struct G {
 #define M_GLOW 4u
 #define M_DETAIL 8u
 #define M_BLEND 16u
-#define M_UNLIT 32u
 #define M_GLOW_MAP 64u
 #define M_BASE2 128u
 #define M_NORMAL2 256u

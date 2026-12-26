@@ -12,6 +12,7 @@
 #include <windows.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdint>
@@ -21,10 +22,11 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 using Microsoft::WRL::ComPtr;
 
-extern "C" extern const int SL_Close, SL_Reset, SL_ClearState, SL_DrawInstanced, SL_DrawIndexedInstanced, SL_DispatchMesh, SL_ExecuteIndirect, SL_SetPipelineState, SL_SetPipelineState1,
+extern "C" extern const int SL_Release, SL_Close, SL_Reset, SL_ClearState, SL_DrawInstanced, SL_DrawIndexedInstanced, SL_DispatchMesh, SL_ExecuteIndirect, SL_SetPipelineState, SL_SetPipelineState1,
     SL_SetDescriptorHeaps, SL_SetGraphicsRootSignature, SL_SetComputeRootSignature, SL_SetGraphicsRootDescriptorTable, SL_SetComputeRootDescriptorTable, SL_SetGraphicsRoot32BitConstant,
     SL_SetComputeRoot32BitConstant, SL_SetGraphicsRoot32BitConstants, SL_SetComputeRoot32BitConstants, SL_SetGraphicsRootConstantBufferView, SL_SetComputeRootConstantBufferView,
     SL_SetGraphicsRootShaderResourceView, SL_SetComputeRootShaderResourceView, SL_SetGraphicsRootUnorderedAccessView, SL_SetComputeRootUnorderedAccessView, SL_IASetPrimitiveTopology,
@@ -102,10 +104,40 @@ static bool patch(void** vt, int slots, const std::vector<Put>& puts, const char
 
 // ---- Views by their handles
 static thread_local uint64_t t_upscaling;
-struct View { ID3D12Resource* r; DXGI_FORMAT f; UINT w, h, readonly; };
+struct View { ID3D12Resource* r; DXGI_FORMAT f; UINT w, h, readonly; uint64_t used; };
 static SRWLOCK g_viewLock = SRWLOCK_INIT; static std::unordered_map<SIZE_T, View> g_views;
-static bool viewOf(SIZE_T h, View* v) { AcquireSRWLockShared(&g_viewLock); auto it = g_views.find(h); bool ok = it != g_views.end(); if (ok) *v = it->second; ReleaseSRWLockShared(&g_viewLock); return ok; }
-static void noteView(SIZE_T h, ID3D12Resource* r, DXGI_FORMAT f, UINT ro) { View v{r, f, 0, 0, ro}; if (r) { auto d = r->GetDesc(); v.w = (UINT)d.Width; v.h = d.Height; if (!f) v.f = d.Format; if (d.SampleDesc.Count != 1) v.f = DXGI_FORMAT_UNKNOWN; } AcquireSRWLockExclusive(&g_viewLock); g_views[h] = v; ReleaseSRWLockExclusive(&g_viewLock); }
+static const size_t VIEWS_MOST = 65536;
+static uint64_t g_viewClock;
+static bool viewOf(SIZE_T h, View* v) {
+    AcquireSRWLockExclusive(&g_viewLock);
+    auto it = g_views.find(h); bool ok = it != g_views.end();
+    if (ok) { it->second.used = ++g_viewClock; *v = it->second; }
+    ReleaseSRWLockExclusive(&g_viewLock);
+    return ok;
+}
+// The targets a list already has are not looked up again, but their views are still in use.
+static void touchViews(const SIZE_T* hs, UINT n, SIZE_T d) {
+    AcquireSRWLockExclusive(&g_viewLock); uint64_t t = ++g_viewClock;
+    for (UINT i = 0; i < n; i++) { auto it = g_views.find(hs[i]); if (it != g_views.end()) it->second.used = t; }
+    if (d) { auto it = g_views.find(d); if (it != g_views.end()) it->second.used = t; }
+    ReleaseSRWLockExclusive(&g_viewLock);
+}
+static void noteView(SIZE_T h, ID3D12Resource* r, DXGI_FORMAT f, UINT ro) {
+    View v{r, f, 0, 0, ro, 0};
+    if (r) { auto d = r->GetDesc(); v.w = (UINT)d.Width; v.h = d.Height; if (!f) v.f = d.Format; if (d.SampleDesc.Count != 1) v.f = DXGI_FORMAT_UNKNOWN; }
+    AcquireSRWLockExclusive(&g_viewLock);
+    if (!g_views.count(h) && g_views.size() >= VIEWS_MOST) {   // drop only the least recently used entries, not the views in use
+        std::vector<std::pair<uint64_t, SIZE_T>> old;
+        old.reserve(g_views.size());
+        for (auto& x : g_views) old.push_back({x.second.used, x.first});
+        size_t drop = old.size() / 4 + 1;
+        std::nth_element(old.begin(), old.begin() + drop, old.end());
+        for (size_t i = 0; i < drop; i++) g_views.erase(old[i].second);
+    }
+    v.used = ++g_viewClock;
+    g_views[h] = v;
+    ReleaseSRWLockExclusive(&g_viewLock);
+}
 
 // ---- What is set on a list
 enum Kind : uint8_t { None, TableArg, Cbv, Srv, Uav, Const };
@@ -120,22 +152,32 @@ struct Shadow {
     Tally tally[6]; std::vector<Event> events; uint64_t marked;
     UINT rtvStep;   // of its device
     bool whole;     // seen from its Reset on: only then is all that is set on it known
-    void begin() { pso = nullptr; rays = false; heapN = 0; g.sig = c.sig = nullptr; memset(g.kind, 0, 64); memset(c.kind, 0, 64); topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED; vb[0] = vb[1] = {}; ib = {}; vpN = scN = stencil = 0; bound = fired = touched = false; targetN = 0; memset(handles, 0, sizeof handles); memset(tally, 0, sizeof tally); events.clear(); marked = 0; }
+    bool closed;    // Close was called: its events can be dropped once sent
+    bool closedSent;
+    std::atomic<bool> gone{false}; // released: a thread's cache of it must not use it again
+    void begin() { pso = nullptr; rays = false; heapN = 0; g.sig = c.sig = nullptr; memset(g.kind, 0, 64); memset(c.kind, 0, 64); topo = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED; vb[0] = vb[1] = {}; ib = {}; vpN = scN = stencil = 0; bound = fired = touched = closed = closedSent = false; gone.store(false, std::memory_order_relaxed); targetN = 0; memset(handles, 0, sizeof handles); memset(tally, 0, sizeof tally); events.clear(); marked = 0; }
 };
-static SRWLOCK g_listLock = SRWLOCK_INIT; static std::unordered_map<void*, std::unique_ptr<Shadow>> g_lists; static thread_local Shadow* t_last;
-static void* oldEntry(void* self, int slot) { Shadow* s = t_last; if (s && s->list == self && s->own == *(void***)self) return s->old[slot]; Table* t = tableOf(self); return t ? t->old[slot] : nullptr; }
+static SRWLOCK g_listLock = SRWLOCK_INIT; static std::unordered_map<void*, std::shared_ptr<Shadow>> g_lists; static thread_local std::shared_ptr<Shadow> t_last;
+static void* oldEntry(void* self, int slot) { Shadow* s = t_last.get(); if (s && !s->gone.load(std::memory_order_acquire) && s->list == self && s->own == *(void***)self) return s->old[slot]; Table* t = tableOf(self); return t ? t->old[slot] : nullptr; }
 static void checkOwn(Shadow& s); static std::atomic<int> g_rewritten;
 static Shadow* find(void* l) { AcquireSRWLockShared(&g_listLock); auto it = g_lists.find(l); Shadow* s = it == g_lists.end() ? nullptr : it->second.get(); ReleaseSRWLockShared(&g_listLock); return s; }
+static std::shared_ptr<Shadow> find_sp(void* l) { AcquireSRWLockShared(&g_listLock); auto it = g_lists.find(l); std::shared_ptr<Shadow> s = it == g_lists.end() ? nullptr : it->second; ReleaseSRWLockShared(&g_listLock); return s; }
 static Shadow& of(void* l) {
-    Shadow* s = t_last;
-    if (!s || s->list != l) {
-        s = find(l);
-        if (!s) { auto n = std::unique_ptr<Shadow>(new Shadow()); n->list = (List*)l; n->begin(); s = n.get(); AcquireSRWLockExclusive(&g_listLock); g_lists[l] = std::move(n); ReleaseSRWLockExclusive(&g_listLock); }
-        t_last = s;
+    if (!t_last || t_last->list != l || t_last->gone.load(std::memory_order_acquire)) {
+        std::shared_ptr<Shadow> keep = find_sp(l);
+        if (!keep) {
+            auto n = std::make_shared<Shadow>(); n->list = (List*)l; n->begin();
+            AcquireSRWLockExclusive(&g_listLock);
+            auto it = g_lists.find(l);
+            if (it == g_lists.end()) { g_lists.emplace(l, n); keep = n; } else { keep = it->second; }
+            ReleaseSRWLockExclusive(&g_listLock);
+        }
+        t_last = std::move(keep);
     }
-    if (g_check) checkOwn(*s);
-    if (t_upscaling && s->marked != t_upscaling) { s->marked = t_upscaling; s->events.push_back({true, t_upscaling, -1, false}); }
-    return *s;
+    Shadow& s = *t_last;
+    if (g_check) checkOwn(s);
+    if (t_upscaling && s.marked != t_upscaling) { s.marked = t_upscaling; s.events.push_back({true, t_upscaling, -1, false}); }
+    return s;
 }
 
 // ---- Our draw
@@ -144,8 +186,11 @@ static const DXGI_FORMAT GB[6] = {DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R
 
 template <class A> static void rootArg(List* l, int slot, UINT i, A v) { old<void(STDMETHODCALLTYPE*)(List*, UINT, A)>(l, slot)(l, i, v); }
 static void putRoots(List* l, const Roots& r, bool compute) {
-    if (!r.sig) return;
     auto S = [&](int g, int c) { return compute ? c : g; };
+    if (!r.sig) {
+        if (!compute) old<void(STDMETHODCALLTYPE*)(List*, ID3D12RootSignature*)>(l, S(SL_SetGraphicsRootSignature, SL_SetComputeRootSignature))(l, nullptr);
+        return;
+    }
     old<void(STDMETHODCALLTYPE*)(List*, ID3D12RootSignature*)>(l, S(SL_SetGraphicsRootSignature, SL_SetComputeRootSignature))(l, r.sig);
     for (UINT i = 0; i < 64; i++) switch (r.kind[i]) {
         case TableArg: rootArg(l, S(SL_SetGraphicsRootDescriptorTable, SL_SetComputeRootDescriptorTable), i, D3D12_GPU_DESCRIPTOR_HANDLE{r.value[i]}); break;
@@ -188,7 +233,7 @@ static void fire(List* l, Shadow& s) {
     auto setp = old<SetPso>(l, SL_SetPipelineState);
     for (int i = 0; i < 6; i++) if (k.most[i] && k.pso[i] && k.sig[i]) { setp(l, k.pso[i]); old<void(STDMETHODCALLTYPE*)(List*, ID3D12CommandSignature*, UINT, ID3D12Resource*, UINT64, ID3D12Resource*, UINT64)>(l, SL_ExecuteIndirect)(l, k.sig[i], k.most[i], k.memory, k.args[i], k.memory, k.counts[i]); }
     if (g_noRestore) return;   // the test's own check: without the part below the picture must break
-    if (s.heapN) heaps(l, s.heapN, s.heaps);
+    heaps(l, s.heapN, s.heapN ? s.heaps : nullptr);
     // Ours is not theirs: setting it first makes sure every argument of theirs is taken as new. The compute side was not
     // touched, but its tables and constants are set again too, as a change of heaps unsets tables on some drivers.
     putRoots(l, s.g, false);
@@ -200,12 +245,12 @@ static void fire(List* l, Shadow& s) {
 }
 
 // ---- The stencil and depth rule of the title's own pipelines: what most draws of the pass use
-struct Rule { D3D12_DEPTH_STENCIL_DESC d; };
-static std::mutex g_learnLock; static std::unordered_map<ID3D12PipelineState*, Rule> g_rules; static std::vector<Tally> g_seen; static UINT g_seenN; static bool g_told; static D3D12_DEPTH_STENCIL_DESC g_toldRule; static UINT g_toldRef; static UINT g_want = 256;
+struct Rule { D3D12_DEPTH_STENCIL_DESC d; uint64_t used; };
+static std::mutex g_learnLock; static std::unordered_map<ID3D12PipelineState*, Rule> g_rules; static std::vector<Tally> g_seen; static UINT g_seenN; static bool g_told; static D3D12_DEPTH_STENCIL_DESC g_toldRule; static UINT g_toldRef; static UINT g_want = 256; static const size_t RULES_MOST = 16384; static uint64_t g_ruleClock;
 static void tally(Shadow& s) { s.touched = true; for (auto& t : s.tally) { if (t.n && (t.pso != s.pso || t.ref != s.stencil)) continue; t = {s.pso, s.stencil, t.n + 1}; return; } }
 static void learnFrom(Shadow& s) {   // at the end of a pass: a lock a pass, not a draw
     std::lock_guard<std::mutex> g(g_learnLock);
-    for (auto& t : s.tally) { if (!t.n) break; if (!g_rules.count(t.pso)) continue; g_seenN += t.n; bool there = false; for (auto& x : g_seen) if (x.pso == t.pso && x.ref == t.ref) { x.n += t.n; there = true; break; } if (!there && g_seen.size() < 4096) g_seen.push_back(t); }
+    for (auto& t : s.tally) { if (!t.n) break; auto it = g_rules.find(t.pso); if (it == g_rules.end()) continue; it->second.used = ++g_ruleClock; g_seenN += t.n; bool there = false; for (auto& x : g_seen) if (x.pso == t.pso && x.ref == t.ref) { x.n += t.n; there = true; break; } if (!there && g_seen.size() < 4096) g_seen.push_back(t); }
     memset(s.tally, 0, sizeof s.tally); if (g_seenN < g_want) return;
     // Pipelines of one rule count together.
     const Tally* best = nullptr; UINT most = 0;
@@ -216,7 +261,22 @@ static void learnFrom(Shadow& s) {   // at the end of a pass: a lock a pass, not
     if (best && (!g_told || most > 2 * now)) { g_told = true; g_toldRule = g_rules[best->pso].d; g_toldRef = best->ref; mp_learned(&g_toldRule, g_toldRef, s.dsv, g_seenN, most); }
     g_seen.clear(); g_seenN = 0; g_want = 60000;   // looked at again now and then, not each frame
 }
-static void noteRule(ID3D12PipelineState* p, const D3D12_DEPTH_STENCIL_DESC& d) { D3D12_DEPTH_STENCIL_DESC c; memset((void*)&c, 0, sizeof c); c.DepthEnable = d.DepthEnable != 0; c.DepthWriteMask = d.DepthWriteMask; c.DepthFunc = d.DepthFunc; c.StencilEnable = d.StencilEnable != 0; c.StencilReadMask = d.StencilReadMask; c.StencilWriteMask = d.StencilWriteMask; c.FrontFace = d.FrontFace; c.BackFace = d.BackFace; std::lock_guard<std::mutex> g(g_learnLock); g_rules[p] = {c}; }
+static void noteRule(ID3D12PipelineState* p, const D3D12_DEPTH_STENCIL_DESC& d) {
+    D3D12_DEPTH_STENCIL_DESC c; memset((void*)&c, 0, sizeof c); c.DepthEnable = d.DepthEnable != 0; c.DepthWriteMask = d.DepthWriteMask; c.DepthFunc = d.DepthFunc; c.StencilEnable = d.StencilEnable != 0; c.StencilReadMask = d.StencilReadMask; c.StencilWriteMask = d.StencilWriteMask; c.FrontFace = d.FrontFace; c.BackFace = d.BackFace;
+    std::lock_guard<std::mutex> g(g_learnLock);
+    if (!g_rules.count(p) && g_rules.size() >= RULES_MOST) {   // drop only the least recently drawn rules, not the ones in use
+        std::vector<std::pair<uint64_t, ID3D12PipelineState*>> old;
+        old.reserve(g_rules.size());
+        for (auto& x : g_rules) old.push_back({x.second.used, x.first});
+        size_t drop = old.size() / 4 + 1;
+        std::nth_element(old.begin(), old.begin() + drop, old.end());
+        for (size_t i = 0; i < drop; i++) g_rules.erase(old[i].second);
+        UINT n = 0; size_t k = 0;
+        for (auto& x : g_seen) if (g_rules.count(x.pso)) { g_seen[k++] = x; n += x.n; }
+        g_seen.resize(k); g_seenN = n;
+    }
+    g_rules[p] = {c, ++g_ruleClock};
+}
 
 // ---- The list's calls
 static void hold(void* l, bool open);
@@ -268,7 +328,7 @@ H(void, Targets, UINT n, const D3D12_CPU_DESCRIPTOR_HANDLE* h, BOOL one, const D
         bool same = ok && s.bound; for (int i = 0; same && i < 7; i++) same = s.target[i] == v[i].r;
         if (!same) { fire(l, s); s.bound = s.fired = s.touched = false; if (ok) { s.bound = true; s.dsv = v[6].f; for (int i = 0; i < 7; i++) s.target[i] = v[i].r; mp_count[C_CANDIDATE]++; } }
         memcpy(s.handles, hs, sizeof hs); s.targetN = n;
-    }
+    } else if (n || hs[8]) touchViews(hs, n < 8 ? n : 8, hs[8]);
     old<decltype(&h_Targets)>(l, SL_OMSetRenderTargets)(l, n, h, one, d);
 }
 static bool ours(const Shadow& s, ID3D12Resource* r) { for (int i = 0; i < 7; i++) if (s.target[i] == r) return true; return false; }
@@ -280,12 +340,31 @@ H(void, Barrier, UINT32 n, const D3D12_BARRIER_GROUP* g) {
         if (g_careful && s.touched && ours(s, b.pResource)) { s.fired = true; mp_count[C_UNKNOWN]++; i = n - 1; break; } }
     old<decltype(&h_Barrier)>(l, SL_Barrier)(l, n, g);
 }
-static HRESULT STDMETHODCALLTYPE h_Close(List* l) { auto& s = of(l); fire(l, s); s.bound = false; s.targetN = 0; memset(s.handles, 0, sizeof s.handles); HRESULT r = old<decltype(&h_Close)>(l, SL_Close)(l); hold(l, false); return r; }
+static HRESULT STDMETHODCALLTYPE h_Close(List* l) { auto& s = of(l); fire(l, s); s.bound = false; s.targetN = 0; memset(s.handles, 0, sizeof s.handles); HRESULT r = old<decltype(&h_Close)>(l, SL_Close)(l); if (SUCCEEDED(r)) s.closed = true; hold(l, false); return r; }
 // No lock: a list may only be reset after the call that sent it has come back, so nobody else looks at its events now.
 static void given(Shadow& s) { if (s.events.empty()) return; for (auto& e : s.events) if (e.slot >= 0 && !e.sent) mp_dropped(e.slot); s.events.clear(); }
 static UINT stepOf(List* l) { ComPtr<ID3D12Device> d; return FAILED(l->GetDevice(IID_PPV_ARGS(&d))) ? 0 : d->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); }
 H(HRESULT, Reset, ID3D12CommandAllocator* a, ID3D12PipelineState* p) { trip(2); auto& s = of(l); given(s); HRESULT r = old<decltype(&h_Reset)>(l, SL_Reset)(l, a, p); if (FAILED(r)) return r; hold(l, true); s.begin(); s.pso = p; if (!s.rtvStep) s.rtvStep = stepOf(l); s.whole = true; if (t_upscaling) of(l); return r; }
 H(void, ClearState, ID3D12PipelineState* p) { auto& s = of(l); fire(l, s); auto e = std::move(s.events); auto m = s.marked; s.begin(); s.events = std::move(e); s.marked = m; s.pso = p; old<decltype(&h_ClearState)>(l, SL_ClearState)(l, p); hold(l, true); }
+// The list is gone when its last reference goes: its Shadow (about 39 kB) and events go with it.
+static ULONG STDMETHODCALLTYPE h_Release(List* l) {
+    std::shared_ptr<Shadow> sp = find_sp(l);
+    if (sp) t_last = sp;
+    auto fn = old<decltype(&h_Release)>(l, SL_Release);
+    ULONG r = fn(l);
+    if (r == 0) {
+        std::shared_ptr<Shadow> gone;
+        AcquireSRWLockExclusive(&g_listLock);
+        auto it = g_lists.find(l);
+        if (it != g_lists.end()) { gone = it->second; gone->gone.store(true, std::memory_order_release); g_lists.erase(it); }
+        ReleaseSRWLockExclusive(&g_listLock);
+        if (gone) {
+            given(*gone);
+            if (t_last == gone) t_last.reset();
+        }
+    }
+    return r;
+}
 
 // Only on a Vodka that was not tested. What these set can't be set back by this file, or is not kept by it: from there on the list is not known, until its next Reset.
 static void strange(List* l, const char* what) { of(l).whole = false; static std::atomic<int> told{0}; if (told++ < 3) say("a list with a call the tested Vodka never makes (%s): left alone from there on", what); }
@@ -303,18 +382,18 @@ static std::vector<Put> madePuts() {
         P(SL_SetGraphicsRootDescriptorTable, GTable), P(SL_SetComputeRootDescriptorTable, CTable), P(SL_SetGraphicsRootConstantBufferView, GCbv), P(SL_SetComputeRootConstantBufferView, CCbv), P(SL_SetGraphicsRootShaderResourceView, GSrv), P(SL_SetComputeRootShaderResourceView, CSrv),
         P(SL_SetGraphicsRootUnorderedAccessView, GUav), P(SL_SetComputeRootUnorderedAccessView, CUav), P(SL_SetGraphicsRoot32BitConstant, GConst), P(SL_SetComputeRoot32BitConstant, CConst), P(SL_SetGraphicsRoot32BitConstants, GConsts), P(SL_SetComputeRoot32BitConstants, CConsts),
         P(SL_IASetPrimitiveTopology, Topology), P(SL_IASetIndexBuffer, IndexBuffer), P(SL_IASetVertexBuffers, VertexBuffers), P(SL_RSSetViewports, Viewports), P(SL_RSSetScissorRects, Scissors), P(SL_OMSetStencilRef, StencilRef), P(SL_OMSetRenderTargets, Targets), P(SL_ResourceBarrier, OldBarrier),
-        P(SL_Barrier, Barrier), P(SL_DrawInstanced, Draw), P(SL_DrawIndexedInstanced, DrawIndexed), P(SL_DispatchMesh, Mesh), P(SL_ExecuteIndirect, Indirect), P(SL_ClearRenderTargetView, ClearRtv), P(SL_Dispatch, Dispatch), P(SL_CopyResource, CopyRes)};
+        P(SL_Barrier, Barrier), P(SL_DrawInstanced, Draw), P(SL_DrawIndexedInstanced, DrawIndexed), P(SL_DispatchMesh, Mesh), P(SL_ExecuteIndirect, Indirect), P(SL_ClearRenderTargetView, ClearRtv), P(SL_Dispatch, Dispatch), P(SL_CopyResource, CopyRes), P(SL_Release, Release)};
     if (g_careful) v.insert(v.end(), {P(SL_SetPipelineState1, Rays), P(SL_BeginRenderPass, RenderPass), P(SL_ExecuteBundle, Bundle), P(SL_SetProtectedResourceSession, Protected)});
     if (g_careful && g_list9) v.insert(v.end(), {P(SL_OMSetFrontAndBackStencilRef, TwoRefs), P(SL_RSSetDepthBias, DepthBias), P(SL_IASetIndexBufferStripCutValue, StripCut)});
     return v;
 }
 static const std::vector<Put>& allPuts() { static const std::vector<Put> v = madePuts(); return v; }   // first asked for by takeList's hold
 // After a list is made, reset or closed: its table is another one, or has been written again. Put our entries where they are not.
-// A new list's table is made from the shared one of closed lists, so there only Reset is replaced (nothing else may be called on a closed list).
-static const std::vector<Put>& closedPuts() { static const std::vector<Put> v = {P(SL_Reset, Reset)}; return v; }
+// A new list's table is made from the shared one of closed lists, so there only Reset and Release are replaced.
+static const std::vector<Put>& closedPuts() { static const std::vector<Put> v = {P(SL_Reset, Reset), P(SL_Release, Release)}; return v; }
 // Somebody else's entry where Direct3D's own was never seen: if he hooks again after us there would be no way out of the loop. Then we stay away.
 static bool foreign(void** vt) {
-    for (auto& p : allPuts()) { void* f = vt[p.slot]; if (!f || f == p.fn || g_core[K_LIST][p.slot].load(std::memory_order_relaxed) || box_is_d3d(f)) continue; char t[200]; snprintf(t, sizeof t, "another program (%s) hooked the game's lists first", box_name(f)); g_dead = true; mp_off(t); return true; }
+    for (auto& p : allPuts()) { if (p.slot == SL_Release) continue; void* f = vt[p.slot]; if (!f || f == p.fn || g_core[K_LIST][p.slot].load(std::memory_order_relaxed) || box_is_d3d(f)) continue; char t[200]; snprintf(t, sizeof t, "another program (%s) hooked the game's lists first", box_name(f)); g_dead = true; mp_off(t); return true; }
     return false;
 }
 static void hold(void* l, bool open) {
@@ -344,13 +423,18 @@ static void STDMETHODCALLTYPE h_Execute(ID3D12CommandQueue* q, UINT n, ID3D12Com
     mp_count[C_LISTS] += n; box_life(); if (!g_dead.load(std::memory_order_relaxed)) for (UINT i = 0; i < n; i++) if (!find(ls[i])) meet(ls[i]);
     // Only lists with the pass or the upscaler's call in them have an order that counts. All others (a frame generator's
     // queue, say) go past the lock, behind which one may wait up to wait_ms for the game.
-    { bool any = false; for (UINT i = 0; i < n && !any; i++) if (Shadow* s = find(ls[i])) any = !s->events.empty(); if (!any) { mp_count[C_SENT]++; return go(q, n, ls); } }
+    { bool any = false; for (UINT i = 0; i < n && !any; i++) if (Shadow* s = find(ls[i])) any = !s->events.empty() || s->closedSent; if (!any) { mp_count[C_SENT]++; return go(q, n, ls); } }
     std::lock_guard<std::mutex> g(g_sendLock); std::vector<int32_t> used;
-    for (UINT i = 0; i < n; i++) if (Shadow* s = find(ls[i])) for (auto& e : s->events) {
-        if (e.mark) { if (!e.sent) { g_ended = e.id; g_won = false; mp_count[C_MARK]++; } e.sent = true; continue; }
-        if (e.sent) { if (!mp_count[C_RESENT]++) mp_off("Vodka sent one list twice, which this drawing does not know"); g_dead = true; continue; }
-        e.sent = true; if (e.slot >= 0) used.push_back(e.slot);
-        if (!g_won) g_won = mp_frame(e.slot, g_ended + 1) != 0;
+    for (UINT i = 0; i < n; i++) if (Shadow* s = find(ls[i])) {
+        if (s->closedSent) { if (!mp_count[C_RESENT]++) mp_off("Vodka sent one list twice, which this drawing does not know"); g_dead = true; continue; }
+        for (auto& e : s->events) {
+            if (e.mark) { if (!e.sent) { g_ended = e.id; g_won = false; mp_count[C_MARK]++; } e.sent = true; continue; }
+            if (e.sent) { if (!mp_count[C_RESENT]++) mp_off("Vodka sent one list twice, which this drawing does not know"); g_dead = true; continue; }
+            e.sent = true; if (e.slot >= 0) used.push_back(e.slot);
+            if (!g_won) g_won = mp_frame(e.slot, g_ended + 1) != 0;
+        }
+        // A closed list waits to be Reset or let go: its sent events are not needed any more.
+        if (s->closed) { std::vector<Event>().swap(s->events); s->closedSent = true; }
     }
     static ID3D12CommandQueue* one; if (!used.empty()) { if (!one) one = q; else if (one != q) mp_off("Vodka draws on two queues, which this drawing does not know"); }   // one fence, one order
     uint64_t v = used.empty() ? 0 : mp_sent(used.data(), (uint32_t)used.size());

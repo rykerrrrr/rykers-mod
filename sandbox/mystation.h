@@ -45,7 +45,8 @@ std::atomic<bool> g_game{false}, g_proven{false};  // gamesongs.h: the game's ow
 constexpr int kGameSong = 201;  // in the files byte: 201 and on say which wished song a game plays, below is setByte
 Worker g_worker;
 std::wstring g_dir;
-char g_title[32] = "Ryker's Station";
+std::mutex g_titleLock;
+std::string g_title = "Ryker's Station";  // under g_titleLock: read by the worker thread, drawn by the game thread
 int16_t g_ring[kKeep * 2];
 int64_t g_lo = 0, g_hi = 0;          // the frames in the ring; under g_ringLock
 
@@ -181,10 +182,13 @@ void readTitle() {
     if (_wfopen_s(&f, (g_dir + L"station.txt").c_str(), L"rb") || !f) return;
     if (fgets(b, sizeof b, f)) {
         std::string s;
-        for (const char* c = b; *c && s.size() < sizeof g_title - 1; ++c) if (*c >= 32 && *c < 127) s += *c;
+        for (const char* c = b; *c && s.size() < 31; ++c) if (*c >= 32 && *c < 127) s += *c;
         while (!s.empty() && s.back() == ' ') s.pop_back();
         while (!s.empty() && s.front() == ' ') s.erase(0, 1);
-        if (!s.empty() && strcmp(g_title, s.c_str())) memcpy(g_title, s.c_str(), s.size() + 1);
+        if (!s.empty()) {
+            std::lock_guard<std::mutex> lock(g_titleLock);
+            if (g_title != s) g_title = s;
+        }
     }
     fclose(f);
 }
@@ -431,5 +435,11 @@ const char* shown(int station, int set) {
         snprintf(b, sizeof b, "Friend's radio: %s", own::kWishes[set - own::kGameSong].show);
         return b;
     }
-    return set == own::setByte() && (set || !own::g_listed) ? own::g_title : own::g_race ? RACE_TEXT("Howl FM (your friend's own station)") : "Your friend's own station";
+    if (set == own::setByte() && (set || !own::g_listed)) {
+        static thread_local char title[32];
+        std::lock_guard<std::mutex> lock(own::g_titleLock);
+        snprintf(title, sizeof title, "%s", own::g_title.c_str());
+        return title;
+    }
+    return own::g_race ? RACE_TEXT("Howl FM (your friend's own station)") : "Your friend's own station";
 }

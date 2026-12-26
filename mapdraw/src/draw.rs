@@ -813,6 +813,10 @@ fn fill(slot: i32, f: &Frame, before: Option<&Frame>) -> bool {
     }
     // Bodies with joints; a PERSON of a mesh without is a thing like any other.
     let (people, plain): (Vec<_>, Vec<_>) = people.into_iter().filter_map(|(k, it)| Some((k, it, meshes.get(&k)?.clone()))).partition(|(_, _, m)| m.rigged.is_some());
+    for (_, _, m) in &plain {
+        let n = m.most(&parts::Which::Scene);
+        (0..MAP_KINDS).for_each(|i| need[i] += n[i]);
+    }
     let items: Vec<_> = items.into_iter().chain(plain.into_iter().map(|(k, it, _)| (k, it, parts::Which::Scene))).collect();
     for (_, it, m) in people.iter().take(MOST_PEOPLE) {
         it.pose.iter().flat_map(|p| m.person(p)).for_each(|(_, kind, _)| need[kind as usize] += 1);
@@ -1112,8 +1116,12 @@ fn worker(device: ID3D12Device) {
             }
             // The crash guard is written before a mesh goes onto the card (meshdraw).
             if WANTS.load(Relaxed) && GOOD.load(Relaxed) && crate::watch::through() && !MAY_DRAW.load(Relaxed) && (!crate::other::careful() || emptied(&mut empty_since)) {
-                crate::log::step("3 of 3: drawing starts now");
-                MAY_DRAW.store(true, Relaxed);
+                if !crate::other::careful() && !crate::start::step(3) {
+                    crate::off("the step can't be written down, so it is not taken");
+                } else {
+                    crate::log::step("3 of 3: drawing starts now");
+                    MAY_DRAW.store(true, Relaxed);
+                }
             }
             if first && drawn() > 0 {
                 first = false;

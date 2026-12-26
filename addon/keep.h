@@ -125,7 +125,7 @@ bool manClothes(const Lead& L, const Ped& p, std::vector<Worn>* now) {
     if (!since) justAsBefore(LUCIA, p, now);
     for (const Worn& w : *now) if (isSuit(w.item)) takeOff(p, w.item);
     WAIT(200);
-    return wornBy(p, now);
+    return guardOpen() && wornBy(p, now);
 }
 
 // ---- What is picked ----
@@ -153,6 +153,7 @@ void keptNow(int lead, const Ped& p, int style) {  // what came of it
     g.held = heldOutfit(g_leads[lead].id);
 }
 const char* pickOutfit(int lead, int suit, int style) {
+    if (!guardOpen()) return "Rykers Mod is off";
     if (lead < 0 || lead >= kLeads || style >= kStyleCount) return "there is no such outfit";
     Lead& L = g_leads[lead];
     if (!usable()) return "this game version isn't supported";
@@ -167,6 +168,7 @@ const char* pickOutfit(int lead, int suit, int style) {
     return nullptr;
 }
 const char* pickBody(bool man) {
+    if (!guardOpen()) return "Rykers Mod is off";
     if (!usable()) return "this game version isn't supported";
     if (GetTickCount64() < g_busyUntil) return "one moment, still changing";
     Lead& L = g_leads[LUCIA];
@@ -234,6 +236,7 @@ void keepWatch(ULONGLONG now) {
     }
     bool go = false;
     for (int i = 0; i < kLeads; ++i) {
+        if (!guardOpen()) break;
         if (g_leads[i].pending) continue;  // changes on showing up anyway
         Kept& g = g_kept[i];
         Keep& k = picked().of[i];
@@ -293,7 +296,7 @@ void keepWatch(ULONGLONG now) {
 // ---- For the sandbox's tabs (sandbox\outfit.h) ----
 // The nth suit there is for somebody; null: no more.
 const char* suitNamed(int lead, int nth, int* suit) {
-    if (lead < 0 || lead >= kLeads) return nullptr;
+    if (!guardOpen() || !suit || lead < 0 || lead >= kLeads || nth < 0) return nullptr;
     for (int s = g_leads[lead].first; s < g_leads[lead].end; ++s) {
         if (!suitThere(s) || nth-- > 0) continue;
         *suit = s;
@@ -311,7 +314,7 @@ const char* styleNamed(int lead, int style) {
 }
 // 0 whether they are around, 1 the suit on them or -1, 2 the style, 3 the male body picked, 4 being changed, 5 it is kept. How many were written.
 int outfitNow(int lead, int* out, int n) {
-    if (lead < 0 || lead >= kLeads || n < 6 || !usable()) return 0;
+    if (!out || !guardOpen() || lead < 0 || lead >= kLeads || n < 6 || !usable()) return 0;
     const Lead& L = g_leads[lead];
     const Ped p = pedOf(lead);
     std::vector<Worn> v;

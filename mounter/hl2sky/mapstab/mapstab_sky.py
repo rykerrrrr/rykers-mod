@@ -36,6 +36,28 @@ SEA_Z = 0.3              # hl2fix rule 6: water at or below GTA z +0.3 m is left
 ROUND = 0.01             # frame check: positions to 1 cm
 
 
+def safe_rel(n, end=None):
+    if not isinstance(n, str) or len(n) < 5 or len(n) >= 192 or n.startswith("/") or "\\" in n or ":" in n:
+        return False
+    if end is not None and not n.endswith(end):
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "_-./ ") for c in n):
+        return False
+    return all(p not in ("", ".", "..") for p in n.split("/"))
+
+
+def safe_name(n):
+    return isinstance(n, str) and 0 < len(n) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in n)
+
+
+def inside(root, path):
+    try:
+        r, p = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    return p == r or p.startswith(r + os.sep)
+
+
 def log(s):
     print(s, flush=True)
 
@@ -295,15 +317,21 @@ def main(argv):
         if not ln.startswith("map "):
             continue
         f = ln.split("|")
+        if len(f) != 11:
+            continue
         name = f[0][4:].strip()
         if only and name not in only:
             continue
+        if not safe_name(name) or not safe_rel(f[2], ".glb"):
+            log("%s: bad name or path in the list, left out" % name[:40]); continue
         sub, skyp = sky_of(name)
         r = report["maps"][name] = {"line": li + 1, "glb": f[2], "mb_in_list": f[5]}
         if not skyp:
             r["result"] = "no sky (the map has no 3D skybox)"; log("%s: no sky" % name); continue
         t0 = time.perf_counter()
         cur = os.path.normpath(os.path.join(OUT, f[2]))
+        if not inside(OUT, cur):
+            r["result"] = "its path is outside the mesh folder"; log("%s: its path is outside the mesh folder" % name); continue
         at_z = float(f[6].split()[2])
         r["sky"] = skyp
         r["map_alone"] = G.vodka_numbers(cur)
@@ -319,6 +347,8 @@ def main(argv):
         r["merged_predicted"] = numbers_jb(W.J, bytes(W.b.bin), total)
         mb = r["merged_predicted"]["gpu_mb_vodka"]
         dst = os.path.join(os.path.dirname(cur), os.path.splitext(os.path.basename(cur))[0] + "_sky.glb")
+        if not inside(OUT, dst):
+            r["result"] = "its new file would be outside the mesh folder"; continue
         r["new_glb"] = os.path.relpath(dst, OUT).replace("\\", "/")
         sky_kept = r["merged_predicted"]["triangles"] - r["map_alone"]["triangles"]
         r["sky_triangles_kept"] = sky_kept

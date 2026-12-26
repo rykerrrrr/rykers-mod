@@ -4,12 +4,16 @@
 # rykers-update.json, rykers-tested.json and rykers-files-<version>.zip have to end up in one place, whose address goes into update-address.txt before the app is built.
 param([Parameter(Mandatory)][string]$Pack, [Parameter(Mandatory)][string]$KeyFile, [Parameter(Mandatory)][string]$Out, [string]$Minimum = '0.0.0', [string]$Safe)
 $ErrorActionPreference = 'Stop'
+if ($Minimum -notmatch '\A\d{1,4}\.\d{1,4}\.\d{1,4}\z') { throw '-Minimum: a version, such as 0.0.0' }
 if ($Safe -and $Safe -notmatch '\A\d{1,4}\.\d{1,4}\.\d{1,4}\z') { throw '-Safe: a version, such as 0.10.1' }
 . (Join-Path $PSScriptRoot 'signing.ps1')
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $Pack = (Get-Item -LiteralPath $Pack).FullName.TrimEnd('\'); $null = New-Item -ItemType Directory -Force $Out; $Out = (Get-Item -LiteralPath $Out).FullName
 $list = Read-SignedText "$Pack\files\pack.signed"; if ($list -notmatch '\Arykers-mod-pack 1\nversion=([\d.]+)\nedition=(\w+)\n') { throw 'Sign the pack first: sign-pack.ps1' }
 $version = $Matches[1]; $edition = $Matches[2]; $names = @([regex]::Matches($list, '(?m)^file=[0-9A-F]{64} (.+)$') | ForEach-Object { $_.Groups[1].Value }) + 'files\pack.signed' + 'files\tested.signed'
+if ($version -notmatch '\A\d{1,4}\.\d{1,4}\.\d{1,4}\z') { throw "pack.signed has no three-part version: $version" }
+$ver = [Version]$version; if ([Version]$Minimum -gt $ver) { throw "-Minimum ($Minimum) can't be newer than the version being released ($version)" }
+if ($Safe -and [Version]$Safe -gt $ver) { throw "-Safe ($Safe) can't be newer than the version being released ($version)" }
 $zip = Join-Path $Out "rykers-files-$version.zip"; if (Test-Path -LiteralPath $zip) { throw "$zip is there already" }
 $sum = 0L; $z = [IO.Compression.ZipFile]::Open($zip, 'Create')
 try { foreach ($n in $names) { $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z, "$Pack\$n", 'Rykers Mod/' + $n.Replace('\', '/'), 'Optimal'); $sum += (Get-Item -LiteralPath "$Pack\$n").Length } } finally { $z.Dispose() }

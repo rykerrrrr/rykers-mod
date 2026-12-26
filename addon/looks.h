@@ -18,10 +18,12 @@ Key suitKey(uint32_t item) {  // the game often forgets the pack of what it wear
 }
 // How many there are; -1: can't be told now, or it is neither Jason nor Lucia. *body: whose they are on, 0 Jason's, 1 Lucia's own.
 int lookList(const Ped& p, uint8_t* out, int most, int* body) {
+    if (!out || !body || most < 0) return -1;
+    if (!guardOpen() || !usable()) return -1;
     int lead = -1;
     for (int i = 0; i < kLeads; ++i) if (const Ped q = pedOf(i); here(q) && q == p) lead = i;
     std::vector<Worn> now;
-    if (lead < 0 || !usable() || !wornBy(p, &now) || now.empty() || patching(lead, now)) return -1;
+    if (lead < 0 || !wornBy(p, &now) || now.empty() || patching(lead, now)) return -1;
     const int man = lead == LUCIA ? inMan(p, now) : 1;
     if (man < 0) return -1;
     *body = man ? 0 : 1;
@@ -39,6 +41,7 @@ int lookList(const Ped& p, uint8_t* out, int most, int* body) {
 }
 // How many pieces of the suit in such a list somebody lacks who was dressed in it; any frame.
 int lacksOf(const Ped& p, const uint8_t* keys, int n, int body) {
+    if (!keys || n < 0 || !guardOpen()) return 0;
     std::vector<Worn> now;
     if (body == 1 || !usable() || !here(p) || !wornBy(p, &now) || now.empty()) return 0;
     int lacks = 0;
@@ -52,9 +55,12 @@ int lacksOf(const Ped& p, const uint8_t* keys, int n, int body) {
 }
 // Worker fiber only; null: done.
 const char* wearList(const Ped& p, const uint8_t* keys, int n, int body) {
+    if (!guardOpen()) return "Rykers Mod is off";
+    if (!keys || n < 0) return "nothing to wear";
     if (!usable()) return "this game version isn't supported";
     std::vector<Worn> now;
-    for (int i = 0; i < 40 && here(p) && (!wornBy(p, &now) || now.empty()); ++i) WAIT(100);
+    for (int i = 0; i < 40 && guardOpen() && here(p) && (!wornBy(p, &now) || now.empty()); ++i) WAIT(100);
+    if (!guardOpen()) return "Rykers Mod is off";
     if (now.empty()) return "the look didn't load";
     std::vector<Key> want, keyed;
     std::vector<uint32_t> refs;
@@ -71,8 +77,9 @@ const char* wearList(const Ped& p, const uint8_t* keys, int n, int body) {
     }
     if (want.empty()) return "nothing to wear";
     const std::vector<char> in = load(p, keyed, 8.0);
+    if (!guardOpen()) return "Rykers Mod is off";
     if (g_faulted || !here(p)) return "the game objected";
-    for (int round = 0; round < 3 && here(p); ++round) {
+    for (int round = 0; round < 3 && guardOpen() && here(p); ++round) {
         bool all = true;
         for (size_t i = 0; i < keyed.size(); ++i)
             if (in[i] && !has(now, uint32_t(keyed[i].lo))) { all = false; putOn(p, keyed[i]); }
@@ -84,8 +91,10 @@ const char* wearList(const Ped& p, const uint8_t* keys, int n, int body) {
         }
         if (all) break;
         WAIT(500);
+        if (!guardOpen()) return "Rykers Mod is off";
         if (!wornBy(p, &now)) return "the look couldn't be read";
     }
+    if (!guardOpen()) return "Rykers Mod is off";
     unsigned suit = 0, on = 0;
     int missing = 0;
     bool hair = false, top = false, bottom = false;

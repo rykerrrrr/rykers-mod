@@ -389,13 +389,40 @@ def new_name(glb):
     return glb[:-4] + "t.glb"
 
 
+def _safe_rel(n, end=None):
+    if not isinstance(n, str) or len(n) < 5 or len(n) >= 192 or n.startswith("/") or "\\" in n or ":" in n:
+        return False
+    if end is not None and not n.endswith(end):
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "_-./ ") for c in n):
+        return False
+    return all(p not in ("", ".", "..") for p in n.split("/"))
+
+
+def _safe_name(n):
+    return isinstance(n, str) and 0 < len(n) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in n)
+
+
+def _inside(root, path):
+    try:
+        r, p = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    return p == r or p.startswith(r + os.sep)
+
+
 def listed(maps_txt, root, folder, only=(), keep=()):
     with open(maps_txt, encoding="ascii") as f: lines = f.read().split("\n")   # closed at once: the map maker swaps this file
     bad = 0; sys.path.insert(2, os.path.join(os.path.dirname(HERE), "hl2sky")); import glbtools
     for l in lines:
         f = l.split("|"); nm = f[0][4:]
         if not l.startswith("map ") or len(f) != 11 or only and nm not in only: continue
-        src, g = os.path.join(root, *f[2].split("/")), new_name(f[2]); dst = os.path.join(folder, *g.split("/")); os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not _safe_name(nm) or not _safe_rel(f[2], ".glb"):
+            bad += 1; print(json.dumps({"map": nm[:64], "failed": "bad path or name", "written": False}), flush=True); continue
+        src, g = os.path.join(root, *f[2].split("/")), new_name(f[2]); dst = os.path.join(folder, *g.split("/"))
+        if not _inside(root, src) or not _inside(folder, dst):
+            bad += 1; print(json.dumps({"map": nm, "failed": "path leaves the mesh folder", "written": False}), flush=True); continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
         try: r = fix(src, dst, keep)
         except (OSError, ValueError, KeyError) as e: bad += 1; r = {"failed": str(e)[:300], "written": False}
         print(json.dumps(dict(r, map=nm)), flush=True)

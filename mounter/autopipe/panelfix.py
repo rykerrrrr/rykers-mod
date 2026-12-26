@@ -276,17 +276,44 @@ def new_name(glb):
     return re.sub(r"(_v\d+)w$", r"\1", glb[:-4]) + "s.glb"   # "w": the panels alone
 
 
+def _safe_rel(n, end=None):
+    if not isinstance(n, str) or len(n) < 5 or len(n) >= 192 or n.startswith("/") or "\\" in n or ":" in n:
+        return False
+    if end is not None and not n.endswith(end):
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "_-./ ") for c in n):
+        return False
+    return all(p not in ("", ".", "..") for p in n.split("/"))
+
+
+def _safe_name(n):
+    return isinstance(n, str) and 0 < len(n) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in n)
+
+
+def _inside(root, path):
+    try:
+        r, p = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    return p == r or p.startswith(r + os.sep)
+
+
 def listed(maps_txt, state, root, folder, only=()):
     lines = open(maps_txt, encoding="ascii").read().split("\n"); by = {m["outputs"]["glb"]: m for m in state["maps"].values() if (m.get("outputs") or {}).get("glb")}; bad = 0
     for l in lines:
         f = l.split("|"); nm = f[0][4:]
         if not l.startswith("map ") or len(f) != 11 or (only and nm not in only): continue
+        if not _safe_name(nm) or not _safe_rel(f[2], ".glb"):
+            bad += 1; print(json.dumps({"map": nm[:64], "failed": "bad path or name", "written": False}), flush=True); continue
         rec = by.get(f[2]) or next((m for m in state["maps"].values() if m["name"] == nm and f[2].startswith("auto/" + m["src"] + "/")), None)
         if not rec or not rec.get("source"):
             print(json.dumps({"map": nm, "note": "no record of its BSP"})); continue
         t = time.perf_counter(); g = f[2]
+        src, dst = os.path.join(root, *g.split("/")), os.path.join(folder, *new_name(g).split("/"))
+        if not _inside(root, src) or not _inside(folder, dst):
+            bad += 1; print(json.dumps({"map": nm, "failed": "path leaves the mesh folder", "written": False}), flush=True); continue
         try:
-            b = BSP(bsp_bytes(rec["source"]), nm).load(); src = os.path.join(root, *g.split("/")); dst = os.path.join(folder, *new_name(g).split("/"))
+            b = BSP(bsp_bytes(rec["source"]), nm).load()
             os.makedirs(os.path.dirname(dst), exist_ok=True); r = fix(src, b, dst)
             if not r["written"] and not os.listdir(os.path.dirname(dst)): os.removedirs(os.path.dirname(dst))
         except (OSError, ValueError, KeyError) as e:

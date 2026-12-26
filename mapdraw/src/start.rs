@@ -152,7 +152,9 @@ impl State {
 
     /// This start went well on `level`.
     fn good(&mut self, level: u32) {
-        (self.now, self.closed) = (0, None);
+        // A start that is already drawing keeps step 3 written down, so a fault while a map is drawn stays step 3.
+        let drawing = self.now == 3 && level >= 3;
+        (self.now, self.closed) = (if drawing { 3 } else { 0 }, None);
         // A start that did less than it might says nothing of the one that hung.
         if level >= self.level() {
             (self.by_hand, self.early) = (0, 0);
@@ -630,6 +632,30 @@ mod tests {
                 assert_eq!(start(&mut f, 0, None), step - 1);
             }
             assert_eq!(start(&mut f, 0, None), 3, "{step}");
+        }
+    }
+
+    #[test]
+    fn a_fault_while_drawing_is_step_3_not_step_2() {
+        // The note written before the first map is drawn (after the start itself went well).
+        let mut f = ran_well();
+        let mut s = State::read(&f).unwrap().unwrap();
+        assert_eq!(s.now, 0);
+        s.now = 3;
+        f = s.text();
+        for started_before_finish in [false, true] {
+            let mut s = State::read(&f).unwrap().unwrap();
+            if started_before_finish {
+                // The start's own finish came while the map was already being drawn: it must not take step 3 back.
+                s.good(3);
+                assert_eq!(s.now, 3);
+            }
+            s.named(true);
+            assert_eq!(s.now, 3);
+            let (level, why) = s.judge(true);
+            assert_eq!(level, 2, "{why}");
+            assert!(why.contains("drawing"), "{why}");
+            assert_eq!(s.wait, [0, 0, PAUSE]);
         }
     }
 

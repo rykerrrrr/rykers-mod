@@ -29,7 +29,7 @@
 - **Play on maps from games you own**, right inside GTA VI. [See below](#play-on-maps-from-your-other-games).
 - **No Spoilers** is on from the start: people and things you haven't met in your story yet stay hidden.
 
-**Your story saves are safe.** In sandbox the game saves into a separate copy, never into your story. [How that works](docs/SAVES.md).
+**Your story saves are safe.** By default, in sandbox the game saves into a separate copy, never into your story. The sandbox option **Autosave: Story Goes On** (off by default) turns that protection off and saves into your real story saves instead; [How that works](docs/SAVES.md#the-one-way-the-story-can-be-saved-from-sandbox-you-turn-it-on).
 
 ## Play on maps from your other games
 
@@ -113,7 +113,7 @@ Only do this if you got it from our page. No such button? Don't switch your prot
 
 `*` is Shift and 8 together, or the `*` on the number pad. All keys are in the menu under **Options > Help**.
 
-**Back to your story:** press `*` twice, then pause menu, **Load Game**. Load your newest save, at the top of the list, and press `*` when it asks. Nothing you did in sandbox is in it.
+**Back to your story:** press `*` twice, then pause menu, **Load Game**. Load your newest save, at the top of the list, and press `*` when it asks. Nothing you did in sandbox is in it, provided **Autosave: Story Goes On** was left off (it is off every time you enter sandbox).
 
 ## 🎮 Want to play your story the normal way?
 

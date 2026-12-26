@@ -48,14 +48,25 @@ def bw_item_dirs(item):
     root = os.path.join(WS362890, item)
     out = [root]
     if os.path.isdir(root):
-        for a in sorted(os.listdir(root)):
+        try:
+            entries = sorted(os.listdir(root))
+        except OSError:
+            return out
+        for a in entries:
             pa = os.path.join(root, a)
             if not os.path.isdir(pa) or a.lower() in ("maps", "materials", "models", "sound", "scripts", "resource", "particles"):
                 continue
-            for p in [pa] + [os.path.join(pa, b) for b in sorted(os.listdir(pa)) if os.path.isdir(os.path.join(pa, b))]:
+            try:
+                subs = sorted(os.listdir(pa))
+            except OSError:
+                subs = []
+            for p in [pa] + [os.path.join(pa, b) for b in subs if os.path.isdir(os.path.join(pa, b))]:
                 mp = os.path.join(p, "maps")
-                if os.path.isfile(os.path.join(p, "gameinfo.txt")) or (os.path.isdir(mp) and any(
-                        f.lower().endswith(".bsp") for f in os.listdir(mp))):
+                try:
+                    names = os.listdir(mp) if os.path.isdir(mp) else []
+                except OSError:
+                    names = []
+                if os.path.isfile(os.path.join(p, "gameinfo.txt")) or any(f.lower().endswith(".bsp") for f in names):
                     out.append(p)
     return out
 

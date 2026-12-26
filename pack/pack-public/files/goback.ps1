@@ -6,6 +6,7 @@ param([string]$Mods, [string]$Larp, [string]$Docs, [string[]]$Game, [long]$NeedF
 . (Join-Path $PSScriptRoot 'kerosene.ps1')
 . (Join-Path $PSScriptRoot 'backups.ps1')
 try {
+    Enter-UpdateLock
     if (Test-GameRuns) { throw 'The game is running. Save, close it, then try again.' }
     if ($Mods -like '*.exe') { $Mods = Join-Path (Split-Path -Parent $Mods) 'mods' }
     $kept = Join-Path $Docs 'GTA6 mod backups'
@@ -38,4 +39,4 @@ try {
     $n = Restore-Saves $b.folder
     Write-Host "`nYour saves are back as they were: $n files from`n  $($b.folder)" -ForegroundColor Green
     Write-Host 'The ones from just before are copied in Documents\GTA6 save backups, and their folder is beside the saves as "saves old ...".'
-} catch { Write-Host "`n$($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+} catch { Write-Host "`n$($_.Exception.Message)" -ForegroundColor Red; exit 1 } finally { Exit-UpdateLock }

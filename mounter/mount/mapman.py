@@ -9,7 +9,7 @@ are made. This file holds what automount.py needs for that:
 All in the state folder (automount's --state-dir). See MAPMAN.md for the file formats.
 Removing deletes only folders this converter made, under the mesh folder; never a link, never a folder another listed map uses,
 never anything in Steam."""
-import ctypes, json, os, re, shutil, struct, subprocess, threading, time, zlib
+import ctypes, json, math, os, re, shutil, struct, subprocess, threading, time, zlib
 
 ID = re.compile(r"^(?:[a-z0-9]{1,24}|list):[a-z0-9_]{1,64}$")
 ACTIONS = ("get", "first", "remove", "cancel")   # first: a pick that goes to the front of the list
@@ -232,6 +232,60 @@ def clean(s, most=60):
     return re.sub(r" +", " ", s).strip()[:most].strip()
 
 
+def _finite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _str_list(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _kept_ok(v):
+    if not isinstance(v, dict):
+        return False
+    if not all(isinstance(v.get(k), str) for k in ("name", "line", "when")):
+        return False
+    if "sha" in v and v["sha"] is not None and not isinstance(v["sha"], str):
+        return False
+    if not all(_str_list(v.get(k)) for k in ("before", "chapters", "links", "incoming")):
+        return False
+    ch = v.get("chapter")
+    return isinstance(ch, list) and len(ch) == 2 and all(isinstance(x, str) for x in ch)
+
+
+def _mapman_ok(J):
+    if not isinstance(J, dict):
+        return False
+    if "version" in J and (isinstance(J["version"], bool) or not isinstance(J["version"], int)):
+        return False
+    for k in ("picks", "leftover", "slow", "gold_asked"):
+        if k in J and not _str_list(J[k]):
+            return False
+    if "kept" in J:
+        if not isinstance(J["kept"], dict) or not all(isinstance(k, str) and _kept_ok(v) for k, v in J["kept"].items()):
+            return False
+    if "sizes" in J:
+        if not isinstance(J["sizes"], dict):
+            return False
+        for k, v in J["sizes"].items():
+            if not isinstance(k, str) or not isinstance(v, dict) or not isinstance(v.get("draw"), str) \
+                    or not _finite(v.get("b")) or v["b"] < 0:
+                return False
+    if "thumbs" in J:
+        if not isinstance(J["thumbs"], dict):
+            return False
+        for k, v in J["thumbs"].items():
+            if not isinstance(k, str) or not isinstance(v, dict) or not isinstance(v.get("stamp"), str) \
+                    or ("pic" in v and v["pic"] is not None and not isinstance(v["pic"], str)):
+                return False
+    return True
+
+
 # ---------------------------------------------------------------- the manager
 class Manager:
     """A = the automount module's globals (parse, remove_map, owns, ...). found: scan's result; none yet: requests can still be taken."""
@@ -241,12 +295,28 @@ class Manager:
         self.path = os.path.join(S.dir, "mapman.json")
         self.J = {"version": 1}
         if os.path.isfile(self.path):
+            bad = None
             try:
-                self.J = json.load(open(self.path, encoding="utf-8"))
-            except ValueError:   # broken: put aside, never thrown away (it holds places)
+                if os.path.getsize(self.path) > (64 << 20):
+                    bad = "too large"
+                else:
+                    with open(self.path, encoding="utf-8") as f:
+                        J = json.load(f)
+                    if not isinstance(J, dict):
+                        bad = "not a JSON object"
+                    elif not _mapman_ok(J):
+                        bad = "an entry has the wrong type or is missing a field"
+                    else:
+                        self.J = J
+            except (OSError, ValueError) as e:
+                bad = repr(e)
+            if bad is not None:   # broken: put aside, never thrown away (it holds places)
                 if not S.dry:
-                    shutil.copyfile(self.path, self.path + ".broken")
-                S.log("mapman.json can't be read: kept as mapman.json.broken")
+                    try:
+                        shutil.copyfile(self.path, self.path + ".broken")
+                    except OSError:
+                        pass
+                S.log("mapman.json can't be read (%s): kept as mapman.json.broken" % bad)
         for k, v in (("picks", []), ("kept", {}), ("sizes", {}), ("thumbs", {}), ("leftover", []), ("slow", []), ("gold_asked", [])):
             self.J.setdefault(k, v)
         self.now, self.child, self.stop, self.lock = None, None, False, threading.Lock()
@@ -376,6 +446,7 @@ class Manager:
 
         class Sub:   # jobrun starts its programs through this: so a cancel can end the one that runs (its job object ends what that started)
             STDOUT, PIPE, DEVNULL = subprocess.STDOUT, subprocess.PIPE, subprocess.DEVNULL
+            TimeoutExpired = subprocess.TimeoutExpired
 
             @staticmethod
             def Popen(*x, **k):

@@ -48,6 +48,28 @@ MOST = 4000
 SWITCH_INPUTS = {"turnon", "turnoff", "toggle", "setpattern", "fadetopattern"}
 
 
+def safe_rel(n, end=None):
+    if not isinstance(n, str) or len(n) < 5 or len(n) >= 192 or n.startswith("/") or "\\" in n or ":" in n:
+        return False
+    if end is not None and not n.endswith(end):
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "_-./ ") for c in n):
+        return False
+    return all(p not in ("", ".", "..") for p in n.split("/"))
+
+
+def safe_name(n):
+    return isinstance(n, str) and 0 < len(n) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in n)
+
+
+def inside(root, path):
+    try:
+        r, p = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    return p == r or p.startswith(r + os.sep)
+
+
 def nums(s, n=None):
     try:
         v = [float(x) for x in str(s).split()]
@@ -71,7 +93,7 @@ def maps_list():
             if not line.startswith("map "):
                 continue
             p = line[4:].split("|")
-            if len(p) == 11:
+            if len(p) == 11 and safe_name(p[0]) and safe_rel(p[2], ".glb"):
                 out.append((p[0], p[2]))
                 seen.add(p[0])
     ws = os.path.join(OUT, "workshop", "220")
@@ -81,22 +103,31 @@ def maps_list():
             if not os.path.isdir(d):
                 continue
             for name in sorted(os.listdir(d)):
-                if name.startswith("_") or name in seen:
+                rel = "workshop/220/%s/%s/%s_full_v2.glb" % (item, name, name)
+                if name.startswith("_") or name in seen or not safe_name(name) or not safe_rel(rel, ".glb"):
                     continue
                 g = os.path.join(d, name, name + "_full_v2.glb")
                 if os.path.isfile(g):
-                    out.append((name, "workshop/220/%s/%s/%s_full_v2.glb" % (item, name, name)))
+                    out.append((name, rel))
     return out
 
 
 def map_folder(name, glb_rel):
     """The converter's folder of this map (where _ents.json / nosky.json are), and the Workshop item if any."""
+    if not safe_name(name) or not safe_rel(glb_rel, ".glb"):
+        raise ValueError("bad map name or path")
     parts = glb_rel.split("/")
     if parts[0] == "workshop":
-        return os.path.join(OUT, *parts[:-1]), parts[2]
-    if parts[0] == "lostcoast":
-        return os.path.join(OUT, *parts[:-1]), None
-    return os.path.join(OUT, "hl2", name), None
+        if len(parts) < 4 or parts[1] != "220" or not parts[2].isdigit():
+            raise ValueError("bad Workshop path")
+        folder, item = os.path.join(OUT, *parts[:-1]), parts[2]
+    elif parts[0] == "lostcoast":
+        folder, item = os.path.join(OUT, *parts[:-1]), None
+    else:
+        folder, item = os.path.join(OUT, "hl2", name), None
+    if not inside(OUT, folder):
+        raise ValueError("map folder is outside the mesh folder")
+    return folder, item
 
 
 def entities(name, folder, item):
@@ -277,21 +308,30 @@ def main():
             rows.append({"map": name, "glb": glb_rel, "error": str(ex)})
             continue
         stem = os.path.basename(glb_rel)[:-4] + ".lights.txt"
-        with open(os.path.join(STAGED, name + "__" + stem), "w", encoding="ascii", newline="\n") as f:
+        staged = os.path.join(STAGED, name + "__" + stem)
+        if not inside(STAGED, staged):
+            raise ValueError("staged file is outside the staged folder")
+        with open(staged, "w", encoding="ascii", newline="\n") as f:
             f.write(text)
         c["file"] = glb_rel[:-4] + ".lights.txt"
         c["file_by_name"] = glb_rel.rsplit("/", 1)[0] + "/" + name + ".lights.txt"  # Sandbox's second try: a later glb in the same folder finds it
         if write:
             got = []
             for rel in (c["file"], c["file_by_name"]):
+                target = os.path.join(OUT, *rel.split("/"))
+                if not inside(OUT, target):
+                    raise ValueError("lights file is outside the mesh folder")
                 try:
-                    with open(os.path.join(OUT, *rel.split("/")), "x", encoding="ascii", newline="\n") as f:
+                    with open(target, "x", encoding="ascii", newline="\n") as f:
                         f.write(text)
                     got.append("new")
                 except FileExistsError:
                     got.append("exists, left alone")
             c["written"] = " / ".join(got)
-            with open(os.path.join(OUT, *c["file_by_name"].split("/")) + ".ents", "w") as f:
+            ents = os.path.join(OUT, *c["file_by_name"].split("/")) + ".ents"
+            if not inside(OUT, ents):
+                raise ValueError("entities file is outside the mesh folder")
+            with open(ents, "w") as f:
                 json.dump(c["whose"], f)
         rows.append(c)
         print("%-22s kept %4d (%4d point, %3d spot)  off %3d  sky/hidden %3d  faint %3d  switched %3d  [%s]%s" % (

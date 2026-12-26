@@ -14,7 +14,7 @@ Rules kept: Steam/HL2 files are only read (opened "rb"); map outputs only under 
 (out\\auto\\<src>\\<sha>); lines already in maps.txt are never changed (hand settings stay). The only lines removed are a
 Workshop map's whose item is gone (its files stay). A lock file keeps two runs apart; 10 GB of the disk stay free, with room for the map in work on top (MIN_FREE).
 State (in --state-dir, default out\\): automount.json (manifest), automount.log, automount.status (for the Maps tab), automount.lock."""
-import sys, os, json, time, hashlib, shutil, re, argparse, ctypes, threading, traceback
+import sys, os, json, math, time, hashlib, shutil, re, argparse, ctypes, threading, traceback
 sys.dont_write_bytecode = True
 if sys.stdout: sys.stdout.reconfigure(errors="replace")
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))   # last: autopipe has its own hl2mount, and that one must win
@@ -23,10 +23,8 @@ import mapman, goldgames
 HERE = os.path.dirname(os.path.abspath(__file__))
 AG = os.path.dirname(HERE)
 AP = os.path.join(AG, "autopipe")
-for _i, _x in enumerate(sys.argv[:-1]):   # --out <mesh folder> (Sandbox gives it): everything goes there
-    if _x == "--out":
-        os.environ["RYKERS_MAPS_OUT"] = os.path.abspath(sys.argv[_i + 1])
 OUT = os.environ.get("RYKERS_MAPS_OUT") or os.path.join(HERE, "out")
+os.environ.setdefault("RYKERS_MAPS_OUT", OUT)   # children and the work folder follow OUT even without --out
 
 
 def steam_root():   # Steam's folder as Steam says it (registry), else the usual one
@@ -76,6 +74,165 @@ def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def safe_rel(n, end=None):
+    """A safe relative file name as maps.txt takes it (no backslash, drive, absolute or ..)."""
+    if not isinstance(n, str) or len(n) < 5 or len(n) >= 192 or n.startswith("/") or "\\" in n or ":" in n:
+        return False
+    if end is not None and not n.endswith(end):
+        return False
+    if not all(c.isascii() and (c.isalnum() or c in "_-./ ") for c in n):
+        return False
+    return all(p not in ("", ".", "..") for p in n.split("/"))
+
+
+def safe_name(n):
+    return isinstance(n, str) and 0 < len(n) <= 64 and all(c in "abcdefghijklmnopqrstuvwxyz0123456789_" for c in n)
+
+
+def inside(root, path):
+    try:
+        r, p = os.path.normcase(os.path.realpath(root)), os.path.normcase(os.path.realpath(path))
+    except (OSError, ValueError):
+        return False
+    return p == r or p.startswith(r + os.sep)
+
+
+def _finite(v):
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    try:
+        return math.isfinite(v)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _str_list(v):
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _manifest_record_ok(rec):
+    if not isinstance(rec, dict) or not isinstance(rec.get("src"), str) or not rec["src"] or not isinstance(rec.get("name"), str) or not rec["name"]:
+        return False
+    for k in ("source", "stamp", "item", "entry", "gma", "title", "vpk", "game", "chap_key", "status", "note", "error", "why",
+              "list_name", "sha", "geo", "newer", "added", "key", "missing", "twin", "bsp_copy", "gma_dir", "known_sha", "bad"):
+        if k in rec and not isinstance(rec[k], str):
+            return False
+    if "line_by" in rec and rec["line_by"] is not None and not isinstance(rec["line_by"], str):
+        return False
+    if "size" in rec and rec["size"] is not None and not _finite(rec["size"]):
+        return False
+    if "mtime" in rec and not _finite(rec["mtime"]):
+        return False
+    if "tries" in rec and (isinstance(rec["tries"], bool) or not isinstance(rec["tries"], int) or rec["tries"] < 0):
+        return False
+    if "ord" in rec and (isinstance(rec["ord"], bool) or not isinstance(rec["ord"], int)):
+        return False
+    for k in ("minutes", "secs"):
+        if k in rec and not _finite(rec[k]):
+            return False
+    if "outputs" in rec:
+        o = rec["outputs"]
+        if not isinstance(o, dict):
+            return False
+        if any(k in o and not isinstance(o[k], str) for k in ("root", "glb", "pic")):
+            return False
+        if "gpu_mb" in o and not _finite(o["gpu_mb"]):
+            return False
+    if "steps" in rec:
+        st = rec["steps"]
+        if not isinstance(st, dict):
+            return False
+        for k, v in st.items():
+            if not isinstance(k, str) or not isinstance(v, dict):
+                return False
+            if isinstance(v.get("rc"), bool) or not isinstance(v.get("rc"), int):
+                return False
+            if not _finite(v.get("s")) or not _finite(v.get("peak_mb")):
+                return False
+            if isinstance(v.get("attempt"), bool) or not isinstance(v.get("attempt"), int):
+                return False
+            if not isinstance(v.get("note"), str):
+                return False
+    if "gold" in rec:
+        g = rec["gold"]
+        if not isinstance(g, dict) or not all(isinstance(g.get(k), str) and g[k] for k in ("game", "map", "dir")):
+            return False
+        if any(k in g and not _str_list(g[k]) for k in ("wads", "dirs")):
+            return False
+    if "tidied" in rec:
+        t = rec["tidied"]
+        if not isinstance(t, dict) or not _str_list(t.get("files")):
+            return False
+        if ("mb" in t and not _finite(t["mb"])) or any(k in t and not isinstance(t[k], str) for k in ("at", "note")):
+            return False
+    return True
+
+
+def _gma_index_ok(idx):
+    if not isinstance(idx, dict):
+        return False
+    for p, e in idx.items():
+        if not isinstance(p, str) or not isinstance(e, dict) or not isinstance(e.get("stamp"), str):
+            return False
+        if "error" in e:
+            if not isinstance(e["error"], str):
+                return False
+        else:
+            if not isinstance(e.get("title"), str) or not isinstance(e.get("maps"), list):
+                return False
+            for m in e["maps"]:
+                if not isinstance(m, list) or len(m) != 2 or not isinstance(m[0], str) or isinstance(m[1], bool) or not _finite(m[1]):
+                    return False
+    return True
+
+
+def _gold_index_ok(idx):
+    if not isinstance(idx, dict):
+        return False
+    if idx.get("version") != goldgames.INDEX_VERSION:
+        return True   # an older index is discarded at the next scan
+    if isinstance(idx.get("version"), bool) or not isinstance(idx.get("files"), dict) or not isinstance(idx.get("games"), dict):
+        return False
+    for p, e in idx["files"].items():
+        if not isinstance(p, str) or not isinstance(e, dict) or not isinstance(e.get("stamp"), str):
+            return False
+        if "other" in e:
+            if not isinstance(e["other"], str):
+                return False
+        elif "bad" in e:
+            if not isinstance(e["bad"], str):
+                return False
+        else:
+            if not _str_list(e.get("wads")) or not isinstance(e.get("title"), str) or not isinstance(e.get("chapter"), str):
+                return False
+            if not isinstance(e.get("end"), bool) or not isinstance(e.get("start"), bool) or not isinstance(e.get("links"), list):
+                return False
+            for l in e["links"]:
+                if not isinstance(l, list) or len(l) != 2 or not all(isinstance(x, str) for x in l):
+                    return False
+            if "sha" in e and not isinstance(e["sha"], str):
+                return False
+    for k, g in idx["games"].items():
+        if not isinstance(k, str) or not isinstance(g, dict) or not isinstance(g.get("title"), str) \
+                or isinstance(g.get("maps"), bool) or not isinstance(g.get("maps"), int) or g["maps"] < 0:
+            return False
+    return True
+
+
+def _manifest_ok(m):
+    if not isinstance(m, dict) or not isinstance(m.get("maps"), dict):
+        return False
+    if "version" in m and (isinstance(m["version"], bool) or not isinstance(m["version"], int)):
+        return False
+    if not all(isinstance(k, str) and _manifest_record_ok(v) for k, v in m["maps"].items()):
+        return False
+    if "gma_index" in m and not _gma_index_ok(m["gma_index"]):
+        return False
+    if "gold_index" in m and not _gold_index_ok(m["gold_index"]):
+        return False
+    return True
+
+
 class State:
     def __init__(self, a):
         self.a = a
@@ -84,16 +241,37 @@ class State:
         self.log_path = os.path.join(self.dir, "automount.log")
         self.status_path = os.path.join(self.dir, "automount.status")
         self.lock_path = os.path.join(self.dir, "automount.lock")
-        self.man = json.load(open(self.man_path, encoding="utf-8")) if os.path.isfile(self.man_path) else {"version": VERSION, "maps": {}}
-        self.dry = a.dry_run
+        self.dry = getattr(a, "dry_run", False)
+        self.man = {"version": VERSION, "maps": {}}
+        loaded = False
+        if os.path.isfile(self.man_path):
+            try:
+                if os.path.getsize(self.man_path) <= (64 << 20):
+                    with open(self.man_path, encoding="utf-8") as f:
+                        m = json.load(f)
+                    if _manifest_ok(m):
+                        self.man = m; loaded = True
+            except (OSError, ValueError):
+                pass
+            if not loaded:
+                try:
+                    if not self.dry:
+                        shutil.copyfile(self.man_path, self.man_path + ".broken")
+                except OSError:
+                    pass
+                self.man = {"version": VERSION, "maps": {}}
+                self.log("automount.json can't be read: kept as automount.json.broken, starting with an empty manifest")
         self.more = lambda: False   # run() sets it: is something waiting that came in meanwhile?
 
     def log(self, s):
         line = "%s  %s" % (now(), s)
         print(line, flush=True)
         if not self.dry:
-            with open(self.log_path, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            try:
+                with open(self.log_path, "a", encoding="utf-8") as f:
+                    f.write(line + "\n")
+            except OSError:
+                pass
 
     def status(self, state, text, **kw):
         if self.dry:
@@ -102,16 +280,29 @@ class State:
         body += ["%s=%s" % (k, v) for k, v in kw.items()]
         body.append("text=" + text)
         tmp = self.status_path + ".tmp"
-        open(tmp, "w", encoding="ascii", errors="replace", newline="\r\n").write("\n".join(body) + "\n")
-        replace(tmp, self.status_path)
+        try:
+            with open(tmp, "w", encoding="ascii", errors="replace", newline="\r\n") as f:
+                f.write("\n".join(body) + "\n")
+            replace(tmp, self.status_path)
+        except OSError:
+            pass
 
     def save(self):
         if self.dry:
             return
         self.man["saved"] = now()
         tmp = self.man_path + ".tmp"
-        json.dump(self.man, open(tmp, "w", encoding="utf-8"), indent=1)
-        replace(tmp, self.man_path)
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.man, f, indent=1)
+                f.flush(); os.fsync(f.fileno())
+            replace(tmp, self.man_path)
+        finally:
+            try:
+                if os.path.isfile(tmp):
+                    os.remove(tmp)
+            except OSError:
+                pass
 
 
 def replace(src, dst, tries=20):   # the game may be reading dst for a moment: try again
@@ -206,6 +397,15 @@ def skip_why(src, name, size):
     return None
 
 
+def _listdir(path, log=None, what="folder"):
+    try:
+        return sorted(os.listdir(path))
+    except OSError as e:
+        if log:
+            log("%s can't be read (%r): left out" % (what, e))
+        return []
+
+
 def scan(hl2, ws220, log):
     """-> {id: {src, name, source, size, mtime, stamp, item?, vpk?}}, {item: 'ok'|'no vpk'|'unreadable'}, ws220 listed ok"""
     found, items = {}, {}
@@ -213,17 +413,21 @@ def scan(hl2, ws220, log):
         d = os.path.join(hl2, folder, "maps")
         if not os.path.isdir(d):
             continue
-        for f in sorted(os.listdir(d)):
+        for f in _listdir(d, log, "maps folder %s" % d):
             if not f.lower().endswith(".bsp"):
                 continue
-            p = os.path.join(d, f); st = os.stat(p)
+            p = os.path.join(d, f)
+            try:
+                st = os.stat(p)
+            except OSError as e:
+                log("%s can't be read (%r): left out" % (p, e)); continue
             name = f[:-4].lower()
             found["%s:%s" % (src, name)] = {"src": src, "name": name, "source": p, "size": st.st_size, "mtime": int(st.st_mtime),
                                             "stamp": "%d/%d" % (st.st_size, int(st.st_mtime))}
     ws_ok = os.path.isdir(ws220)
     if ws_ok:
         from hl2mount.vpk import VPK
-        for item in sorted(os.listdir(ws220)):
+        for item in _listdir(ws220, log, "Workshop folder %s" % ws220):
             idir = os.path.join(ws220, item)
             if not item.isdigit() or not os.path.isdir(idir):
                 continue
@@ -235,13 +439,17 @@ def scan(hl2, ws220, log):
                 names = [n for n in v.list() if n.lower().startswith("maps/") and n.lower().endswith(".bsp") and n.count("/") == 1]
             except Exception as e:
                 items[item] = "unreadable"; log("Workshop %s: its VPK can't be read (%r): left as it is" % (item, e)); continue
-            items[item] = "ok"
-            parts = sorted(f for f in os.listdir(idir) if f.lower().endswith(".vpk"))
-            stamp = ";".join("%s/%d/%d" % (f, os.path.getsize(os.path.join(idir, f)), int(os.path.getmtime(os.path.join(idir, f)))) for f in parts)
+            try:
+                items[item] = "ok"
+                parts = [f for f in _listdir(idir, log, "Workshop item %s" % item) if f.lower().endswith(".vpk")]
+                stamp = ";".join("%s/%d/%d" % (f, os.path.getsize(os.path.join(idir, f)), int(os.path.getmtime(os.path.join(idir, f)))) for f in parts)
+                mtime = int(os.path.getmtime(dv))
+            except OSError as e:
+                items[item] = "unreadable"; log("Workshop %s can't be read (%r): left as it is" % (item, e)); continue
             for n in names:
                 name = n[5:-4].lower()
                 found["ws%s:%s" % (item, name)] = {"src": "ws" + item, "item": item, "name": name, "source": dv + " :: " + n,
-                                                    "entry": n, "size": None, "mtime": int(os.path.getmtime(dv)), "stamp": stamp}
+                                                    "entry": n, "size": None, "mtime": mtime, "stamp": stamp}
     return found, items, ws_ok
 
 
@@ -279,10 +487,15 @@ def scan_gmod(S, libs, gdirs, found):
         if g.lower().endswith("\\download") or not os.path.isdir(d):
             continue
         any_place = True
-        for f in sorted(os.listdir(d)):
+        for f in _listdir(d, S.log, "GMod maps folder %s" % d):
             if not f.lower().endswith(".bsp"):
                 continue
-            p = os.path.join(d, f); st = os.stat(p); name = f[:-4].lower()
+            p = os.path.join(d, f)
+            try:
+                st = os.stat(p)
+            except OSError as e:
+                S.log("%s can't be read (%r): left out" % (p, e)); continue
+            name = f[:-4].lower()
             if "gm:" + name in found:
                 S.log("GMod map %s is in two GMod folders: %s kept, %s left out" % (name, found["gm:" + name]["source"], p)); continue
             found["gm:" + name] = {"src": "gm", "name": name, "source": p, "size": st.st_size, "mtime": int(st.st_mtime),
@@ -292,19 +505,19 @@ def scan_gmod(S, libs, gdirs, found):
         w = os.path.join(L, "steamapps", "workshop", "content", "4000")
         if os.path.isdir(w):
             any_place = True
-            for it in sorted(os.listdir(w)):
+            for it in _listdir(w, S.log, "GMod Workshop %s" % w):
                 idir = os.path.join(w, it)
                 if it.isdigit() and os.path.isdir(idir):
-                    files += [(it, os.path.join(idir, f)) for f in sorted(os.listdir(idir)) if f.lower().endswith((".bin", ".gma"))]
+                    files += [(it, os.path.join(idir, f)) for f in _listdir(idir, S.log, "GMod Workshop item %s" % it) if f.lower().endswith((".bin", ".gma"))]
     for g in gdirs:
         c = os.path.join(g, "cache", "workshop")
         if os.path.isdir(c):
             any_place = True
-            files += [(f[:-4], os.path.join(c, f)) for f in sorted(os.listdir(c)) if f.lower().endswith(".gma") and f[:-4].isdigit()]
+            files += [(f[:-4], os.path.join(c, f)) for f in _listdir(c, S.log, "GMod Workshop cache %s" % c) if f.lower().endswith(".gma") and f[:-4].isdigit()]
         a = os.path.join(g, "addons")
         if os.path.isdir(a):
             any_place = True
-            for f in sorted(os.listdir(a)):
+            for f in _listdir(a, S.log, "GMod addons %s" % a):
                 m = re.search(r"_(\d+)\.gma$", f.lower())
                 if m:
                     files.append((m.group(1), os.path.join(a, f)))
@@ -314,9 +527,13 @@ def scan_gmod(S, libs, gdirs, found):
     for n_file, (it, p) in enumerate(files):
         if it in seen:
             copies += 1; continue
-        st = os.stat(p); stamp = "%d/%d" % (st.st_size, int(st.st_mtime))
+        try:
+            st = os.stat(p)
+        except OSError as ex:
+            S.log("GMod addon %s can't be read (%r): left out" % (p, ex)); continue
+        stamp = "%d/%d" % (st.st_size, int(st.st_mtime))
         e = idx.get(p)
-        if not e or e.get("stamp") != stamp or e.get("error"):   # an error may have been Steam still downloading: looked at again
+        if not isinstance(e, dict) or e.get("stamp") != stamp or e.get("error"):   # an error may have been Steam still downloading: looked at again
             if n_file % 20 == 0:
                 S.status("scan", "Looking in your addons (%d of %d)..." % (n_file + 1, len(files)))
             try:
@@ -364,7 +581,7 @@ def vpk_of(path):
 def vpk_heads(d):
     """A folder's VPKs as Black Mesa mounts them: *_dir.vpk and single-file .vpk (not the numbered parts, not sound)."""
     from bspmount_ws.fs import is_vpk_head
-    return [os.path.join(d, f) for f in sorted(os.listdir(d)) if is_vpk_head(f, True)] if os.path.isdir(d) else []
+    return [os.path.join(d, f) for f in _listdir(d) if is_vpk_head(f, True)] if os.path.isdir(d) else []
 
 
 def game_folder(d):
@@ -373,10 +590,15 @@ def game_folder(d):
     gi = os.path.join(d, "gameinfo.txt")
     if not os.path.isfile(gi):
         return None
-    mv = [f for f in sorted(os.listdir(d)) if f.lower().endswith("_maps_dir.vpk")]
+    mv = [f for f in _listdir(d) if f.lower().endswith("_maps_dir.vpk")]
     if not mv:
         return None
-    m = re.search(r'^\s*game\s+"([^"]+)"', open(gi, "rb").read().decode("utf-8", "replace"), re.M | re.I)
+    try:
+        with open(gi, "rb") as f:
+            head = f.read(1 << 16)   # only the first game "..." line is needed; never read a whole untrusted file
+    except OSError:
+        return None
+    m = re.search(r'^\s*game\s+"([^"]+)"', head.decode("utf-8", "replace"), re.M | re.I)
     title = "".join(c for c in (m.group(1) if m else os.path.basename(d)) if 32 <= ord(c) < 127 and c != "|").strip()[:60]
     key = "".join(c for c in os.path.basename(d).lower() if c.isascii() and c.isalnum())[:30]
     if key in CHAP_OF and key in BM_KINDS:   # the Workshop copy of Route To Evacuation: its maps go in the rte chapter
@@ -395,54 +617,65 @@ def scan_bm(S, bms, ws, found):
     def add_vpk(src, p, extra):
         try:
             v = vpk_of(p)
+            for n in v.list("maps/"):
+                if n.endswith(".bsp") and n.count("/") == 1:
+                    e = v.entries[n]; name = n[5:-4]
+                    mid = "%s:%s" % (src, name)
+                    if mid in found:
+                        continue   # the first copy in search order wins
+                    found[mid] = dict(extra, src=src, name=name, source=p + " :: " + n, entry=n, vpk=p, size=e.size,
+                                      mtime=int(os.path.getmtime(p)), stamp="%s|%08x/%d" % (os.path.basename(p), e.crc, e.size))
+            return True
         except Exception as e:
             S.log("Black Mesa: %s can't be read (%r): left out" % (p, e)); return False
-        for n in v.list("maps/"):
-            if n.endswith(".bsp") and n.count("/") == 1:
-                e = v.entries[n]; name = n[5:-4]
-                mid = "%s:%s" % (src, name)
-                if mid in found:
-                    continue   # the first copy in search order wins
-                found[mid] = dict(extra, src=src, name=name, source=p + " :: " + n, entry=n, vpk=p, size=e.size,
-                                  mtime=int(os.path.getmtime(p)), stamp="%s|%08x/%d" % (os.path.basename(p), e.crc, e.size))
-        return True
 
     def add_loose(src, d, extra):
         md = os.path.join(d, "maps")
         if not os.path.isdir(md):
             return
-        for f in sorted(os.listdir(md)):
+        for f in _listdir(md, S.log, "Black Mesa maps folder %s" % md):
             if f.lower().endswith(".bsp") and "%s:%s" % (src, f[:-4].lower()) not in found:
-                p = os.path.join(md, f); st = os.stat(p)
+                p = os.path.join(md, f)
+                try:
+                    st = os.stat(p)
+                except OSError as e:
+                    S.log("%s can't be read (%r): left out" % (p, e)); continue
                 found["%s:%s" % (src, f[:-4].lower())] = dict(extra, src=src, name=f[:-4].lower(), source=p, size=st.st_size,
                                                              mtime=int(st.st_mtime), stamp="%d/%d" % (st.st_size, int(st.st_mtime)))
     n0 = len(found)
     for src, sub in (("bms", "bms"), ("rte", "rte")):
-        d = os.path.join(bms, sub)
-        add_loose(src, d, {})
-        for p in vpk_heads(d):
-            add_vpk(src, p, {})
+        try:
+            d = os.path.join(bms, sub)
+            add_loose(src, d, {})
+            for p in vpk_heads(d):
+                add_vpk(src, p, {})
+        except (OSError, ValueError, MemoryError) as e:
+            S.log("Black Mesa %s can't be read (%r): left out" % (sub, e))
     items = {}
     ws_ok = os.path.isdir(ws)
     if ws_ok:
-        for it in sorted(os.listdir(ws)):
+        for it in _listdir(ws, S.log, "Black Mesa Workshop %s" % ws):
             if not it.isdigit() or not os.path.isdir(os.path.join(ws, it)):
                 continue
-            dirs = epgames.bw_item_dirs(it)
-            g = next(((d, gf) for d in dirs[1:] for gf in [game_folder(d)] if gf), None)
-            if g:   # a whole mod game in the item (Blue Shift): its maps VPK only, its own chapter (as rte); search: it, bms, hl2
-                d, (title, ckey, mv) = g
-                extra = {"item": it, "game": title, "chap_key": ckey}
-                add_loose("bw" + it, d, extra)
-                items[it] = "ok" if add_vpk("bw" + it, mv, extra) else "unreadable"
-                S.log("Black Mesa Workshop %s is a game of its own: %s (%s), chapter %s" % (it, title, os.path.basename(mv), ckey))
-                continue
-            ok = True
-            for d in dirs:
-                add_loose("bw" + it, d, {"item": it})
-                for p in vpk_heads(d):
-                    ok = add_vpk("bw" + it, p, {"item": it}) and ok
-            items[it] = "ok" if ok else "unreadable"
+            try:
+                dirs = epgames.bw_item_dirs(it)
+                g = next(((d, gf) for d in dirs[1:] for gf in [game_folder(d)] if gf), None)
+                if g:   # a whole mod game in the item (Blue Shift): its maps VPK only, its own chapter (as rte); search: it, bms, hl2
+                    d, (title, ckey, mv) = g
+                    extra = {"item": it, "game": title, "chap_key": ckey}
+                    add_loose("bw" + it, d, extra)
+                    items[it] = "ok" if add_vpk("bw" + it, mv, extra) else "unreadable"
+                    S.log("Black Mesa Workshop %s is a game of its own: %s (%s), chapter %s" % (it, title, os.path.basename(mv), ckey))
+                    continue
+                ok = True
+                for d in dirs:
+                    add_loose("bw" + it, d, {"item": it})
+                    for p in vpk_heads(d):
+                        ok = add_vpk("bw" + it, p, {"item": it}) and ok
+                items[it] = "ok" if ok else "unreadable"
+            except (OSError, ValueError, MemoryError) as e:
+                items[it] = "unreadable"
+                S.log("Black Mesa Workshop %s can't be read (%r): left out" % (it, e))
     S.log("Black Mesa: %s, %d Workshop items: %d maps found" % (bms, len(items), len(found) - n0))
     return items, ws_ok
 
@@ -736,7 +969,7 @@ def mend_list(S, path, mesh_root):
         except FileNotFoundError:
             return None
         r = maps_draft.read(text)
-        return None if r.get("problem") or (not r["maps"] and re.search(r"^map ", text, re.M)) else text
+        return None if r.get("problem") or r["skipped"] or (not r["maps"] and re.search(r"^map ", text, re.M)) else text
 
     if not os.path.isfile(path):
         return
@@ -777,28 +1010,48 @@ def tidy_plan(mesh_root, draw, keep):
     """-> [paths] that nothing reads once the map is listed: the other .glb in its folder (<map>.glb, _v2, _full, _full_v2, the
     glb before the sky merge, ...; not collision.glb) and the converter's _build, _models, _textures beside it. Kept: the glb
     maps.txt draws, .rfloor, *.lights.txt, previews, json and logs, and anything a maps.txt (or backup) names. Only under out\\auto."""
-    p = draw.split("/")
-    if len(p) != 5 or p[0] != "auto" or not p[4].endswith(".glb"):
+    if not isinstance(draw, str) or not safe_rel(draw, ".glb"):
         return []
-    base = os.path.abspath(os.path.join(mesh_root, "auto"))
-    root = os.path.abspath(os.path.join(mesh_root, *p[:3])); d = os.path.join(root, p[3])
-    if not root.startswith(base + os.sep) or not os.path.isfile(os.path.join(d, p[4])):
+    p = draw.split("/")
+    if len(p) != 5 or p[0] != "auto":
+        return []
+    base = os.path.realpath(os.path.join(mesh_root, "auto"))
+    root = os.path.join(mesh_root, *p[:3]); d = os.path.join(root, p[3])
+    rroot, rd = os.path.realpath(root), os.path.realpath(d)
+    if not os.path.normcase(rroot).startswith(os.path.normcase(base) + os.sep) or not inside(base, rroot) \
+            or not inside(base, rd) or os.path.normcase(os.path.dirname(rd)) != os.path.normcase(rroot):
+        return []
+    if not os.path.isfile(os.path.join(rd, p[4])):
         return []
     out = []
-    subs = [x for x in os.listdir(root) if os.path.isdir(os.path.join(root, x)) and not x.startswith("_")]
+    try:
+        subs = [x for x in os.listdir(rroot) if os.path.isdir(os.path.join(rroot, x)) and not x.startswith("_")]
+    except OSError:
+        return []
     if subs == [p[3]]:   # the folder is this map's alone
         for x in TIDY_DIRS:
-            if os.path.isdir(os.path.join(root, x)) and not any(k.startswith("/".join(p[:3] + [x]) + "/") for k in keep):
-                out.append(os.path.join(root, x))
-    for f in sorted(os.listdir(d)):
-        if f.lower().endswith(".glb") and f != p[4] and f != "collision.glb" and "/".join(p[:4] + [f]) not in keep:
-            out.append(os.path.join(d, f))
+            if os.path.isdir(os.path.join(rroot, x)) and not any(k.startswith("/".join(p[:3] + [x]) + "/") for k in keep) \
+                    and inside(base, os.path.join(rroot, x)):
+                out.append(os.path.join(rroot, x))
+    try:
+        for f in sorted(os.listdir(rd)):
+            if f.lower().endswith(".glb") and f != p[4] and f != "collision.glb" and "/".join(p[:4] + [f]) not in keep:
+                fp = os.path.join(rd, f)
+                if inside(base, fp):
+                    out.append(fp)
+    except OSError:
+        pass
     # an earlier try of the same BSP (same tag, e.g. the first try of a map redone with 256 px prop textures in <tag>_2): not listed
     tag = p[2].split("_")[0]
-    srcdir = os.path.dirname(root)
-    for x in sorted(os.listdir(srcdir)):
+    srcdir = os.path.dirname(rroot)
+    try:
+        siblings = sorted(os.listdir(srcdir))
+    except OSError:
+        siblings = []
+    for x in siblings:
         if x != p[2] and re.fullmatch(re.escape(tag) + r"(_\d+)?", x) and os.path.isdir(os.path.join(srcdir, x, p[3])) \
-                and not any(k.startswith("/".join(p[:2] + [x]) + "/") for k in keep):
+                and not any(k.startswith("/".join(p[:2] + [x]) + "/") for k in keep) \
+                and inside(base, os.path.join(srcdir, x)) and inside(base, os.path.join(srcdir, x, p[3])):
             out.append(os.path.join(srcdir, x))
     return out
 
@@ -836,7 +1089,7 @@ def tidy_all(S, a, mesh_root):
     by_glb = {r.get("outputs", {}).get("glb"): r for r in S.man["maps"].values() if r.get("outputs", {}).get("glb")}
     tot, n = 0, 0
     for name, L in sorted(listed.items()):
-        if not L["draw"].startswith("auto/"):
+        if not L["draw"].startswith("auto/") or not safe_rel(L["draw"], ".glb"):
             continue
         b = tidy_one(S, by_glb.get(L["draw"]), mesh_root, L["draw"], keep)
         tot += b; n += 1 if b else 0
@@ -1071,13 +1324,13 @@ def low_text():
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--dry-run", action="store_true", help="list what it would do; writes nothing")
-    ap.add_argument("--out", default=None, help="the mesh folder: maps, maps.txt and the state go there (read before argparse)")
+    ap.add_argument("--out", default=None, help="the mesh folder: maps, maps.txt and the state go there")
     ap.add_argument("--idle", action="store_true", help="idle priority for this run and its children (the game starts it so)")
     ap.add_argument("--steam-root", default=STEAM, help="Steam folder to scan (read only); default " + STEAM)
-    ap.add_argument("--maps-txt", default=os.path.join(OUT, "hl2", "maps.txt"))
+    ap.add_argument("--maps-txt", default=None, help="default: OUT\\hl2\\maps.txt")
     ap.add_argument("--mesh-root", default=None, help="the folder maps.txt's file names are under (default: two up from maps.txt)")
-    ap.add_argument("--state-dir", default=OUT)
-    ap.add_argument("--spots", default=None, help="spots registry to use (default autopipe\\spots.json)")
+    ap.add_argument("--state-dir", default=None, help="default: OUT")
+    ap.add_argument("--spots", default=None, help="spots registry to use (default OUT\\cache\\work\\spots.json)")
     ap.add_argument("--max-maps", type=int, default=0, help="convert at most this many this run (0: all)")
     ap.add_argument("--retry-failed", action="store_true")
     ap.add_argument("--no-gmod", action="store_true", help="leave Garry's Mod out of this run")
@@ -1101,6 +1354,14 @@ def main(argv):
                     "smallest first (default 10, 0: all); the rest wait for the next run (the game starts one each time Sandbox starts)")
     ap.add_argument("--grass", type=int, default=None, help="grass and other detail props of a map: how many of a hundred (0: none; default 100, or RYKERS_GRASS)")
     a = ap.parse_args(argv)
+    global OUT
+    if a.out:
+        OUT = os.path.abspath(a.out)
+    else:
+        OUT = os.environ.get("RYKERS_MAPS_OUT") or os.path.join(HERE, "out")
+    os.environ["RYKERS_MAPS_OUT"] = OUT
+    a.maps_txt = os.path.abspath(a.maps_txt or os.path.join(OUT, "hl2", "maps.txt"))
+    a.state_dir = os.path.abspath(a.state_dir or OUT)
     if a.grass is not None:
         os.environ["RYKERS_GRASS"] = str(min(100, max(0, a.grass)))
     if a.idle:
@@ -1112,6 +1373,10 @@ def main(argv):
     hl2, ws220 = dirs_env(a)
     if a.spots:
         os.environ["AUTOPIPE_SPOTS"] = os.path.abspath(a.spots)
+    else:
+        os.environ["AUTOPIPE_SPOTS"] = os.path.join(OUT, "cache", "work", "spots.json")
+    if "spots" in sys.modules:
+        sys.modules["spots"].REG = os.environ["AUTOPIPE_SPOTS"]
     a.gold = goldgames.settings()
     a.gold["on"] = a.gold["on"] and not a.no_gold
     a.gold["folders"] += a.folder
@@ -1124,7 +1389,8 @@ def main(argv):
         os.makedirs(os.path.dirname(a.maps_txt), exist_ok=True)
         open(a.maps_txt, "w", encoding="ascii", newline="\n").write("RYKERS MAPS 1\ngame hl2 Half-Life 2\n")
     mesh_root = os.path.abspath(a.mesh_root or os.path.dirname(os.path.dirname(a.maps_txt)))
-    os.makedirs(a.state_dir, exist_ok=True)
+    if not a.dry_run:
+        os.makedirs(a.state_dir, exist_ok=True)
     asked = False
     for action in mapman.ACTIONS:   # each is a request file, taken by whichever run is going
         ids = [x.strip().lower() for x in getattr(a, action).split(",") if x.strip()]
@@ -1134,25 +1400,33 @@ def main(argv):
         if ids and not a.dry_run:
             mapman.ask(a.state_dir, action, ids); asked = True
     if a.dry_run:
-        return run(State(a), a, hl2, ws220, mesh_root)
+        try:
+            S = State(a)
+            return tidy_all(S, a, mesh_root) if a.tidy else run(S, a, hl2, ws220, mesh_root)
+        except Exception as e:
+            print("stopped by an error: %r\n%s" % (e, traceback.format_exc())); return 1
     while True:
         lock = mapman.Lock(os.path.join(os.path.abspath(a.state_dir), "automount.lock"), take_lock)
         if not lock.take():
             print("another automount run is going: %s" % ("it does it" if asked else "nothing to do")); return 0 if asked else 3
-        S = State(a)   # read only now: the last run may just have written it
+        S = None
         try:
+            S = State(a)   # read only now: the last run may just have written it
             mend_list(S, a.maps_txt, mesh_root)
             rc = tidy_all(S, a, mesh_root) if a.tidy else run(S, a, hl2, ws220, mesh_root)
         except ListBusy:
             S.log("stopped: maps.txt is open in another program; nothing is lost, the next run goes on")
             S.status("stopped", "Another program has the list of maps open. Close it and open this tab again"); rc = 2
         except Exception as e:
-            S.log("stopped by an error: %r\n%s" % (e, traceback.format_exc()))
-            S.status("failed", "The map maker stopped because of an error. Open this tab again to try once more")
+            if S is not None:
+                S.log("stopped by an error: %r\n%s" % (e, traceback.format_exc()))
+                S.status("failed", "The map maker stopped because of an error. Open this tab again to try once more")
+            else:
+                print("stopped by an error: %r\n%s" % (e, traceback.format_exc()))
             rc = 1
         finally:
             lock.drop()
-        if rc or a.tidy or not S.more():   # a click that came at the very end: looked for only after the lock is let go, so none is lost
+        if rc or a.tidy or S is None or not S.more():   # a click that came at the very end: looked for only after the lock is let go, so none is lost
             return rc
         a.list, a.gold["now"] = False, []
 

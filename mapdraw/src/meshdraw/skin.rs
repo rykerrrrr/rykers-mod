@@ -10,7 +10,7 @@
 //! A chunk `RYFX` after it has a [`Face`]: small moves of single vertices, by shape. The mod says how strong each shape is
 //! (POSE items of the kind POSE_FACE); [`Face::bend`] lays them on the parts they are of, before the skeleton.
 
-use super::glb::{Submesh, Vertex};
+use super::glb::{OVER_BUDGET, Submesh, Vertex};
 
 /// A 3x4 matrix, rows, for column vectors (the file's).
 pub(crate) type M34 = [[f32; 4]; 3];
@@ -95,8 +95,8 @@ pub(crate) struct Rig {
 
 struct Cur<'a>(&'a [u8], usize);
 
-impl Cur<'_> {
-    fn take(&mut self, n: usize) -> Result<&[u8], String> {
+impl<'a> Cur<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
         let end = self.1.checked_add(n).ok_or("people: a size overflows")?;
         let b = self.0.get(self.1..end).ok_or("people: the chunk is cut")?;
         self.1 = end;
@@ -121,7 +121,13 @@ impl Cur<'_> {
 
 impl Rig {
     /// Reads the chunk; the loader adds the vertices' joints and the skins' materials.
+    #[cfg(test)]
     pub(crate) fn read(chunk: &[u8]) -> Result<Rig, String> {
+        Rig::read_within(chunk, None)
+    }
+
+    /// [`Rig::read`] under the bytes left for allocating sequence moves; refuses before a sequence's arrays grow.
+    pub(crate) fn read_within(chunk: &[u8], budget: Option<u64>) -> Result<Rig, String> {
         let mut c = Cur(chunk, 0);
         if c.u32()? != CHUNK || c.u32()? != VERSION {
             return Err("people: not a version 1 chunk".into());
@@ -133,6 +139,18 @@ impl Rig {
         let blob = c.u32()? as usize;
         if nj == 0 || np == 0 || nf == 0 {
             return Err("people: no joints, parts or skins".into());
+        }
+        // The fixed tables and vectors allocated before the sequence loop, plus per-seq records/names/Seq entries.
+        let fixed = (nj * 2
+            + nj * size_of::<M34>()
+            + np * size_of::<(u8, u8)>()
+            + nf * size_of::<Vec<u16>>()
+            + nf * np * 2
+            + ns * 64
+            + ns * size_of::<Seq>()
+            + ns * 64) as u64;
+        if budget.is_some_and(|b| fixed > b) {
+            return Err(format!("{OVER_BUDGET}people: header tables would exceed the memory budget"));
         }
         let parents: Vec<i16> = c.take(nj * 2)?.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
         c.align();
@@ -163,6 +181,9 @@ impl Rig {
             if moves > MAX_MOVES {
                 return Err(format!("people: more than {} MB of sequences", MAX_MOVES >> 20));
             }
+            if budget.is_some_and(|b| fixed.saturating_add(moves as u64).saturating_add(nj as u64) > b) {
+                return Err(format!("{OVER_BUDGET}people: sequences would exceed the memory budget"));
+            }
             let mut s = Cur(bytes, 0);
             let flags = s.take(nj)?.to_vec();
             s.align();
@@ -189,10 +210,32 @@ impl Rig {
         self.parents.len()
     }
 
-    /// Bytes in ordinary memory (nothing of a rig is on the card).
+    /// Bytes in ordinary memory (nothing of a rig is on the card): every field, array and name kept.
     pub(crate) fn bytes(&self) -> u64 {
-        let track = |t: &Track| t.turn.len() * 8 + if let Place::Moving { keys, .. } = &t.place { keys.len() * 6 } else { 0 } + size_of::<Track>();
-        (self.seqs.iter().map(|s| s.tracks.iter().map(track).sum::<usize>()).sum::<usize>() + self.joints.len() * 20) as u64 + self.face.as_ref().map_or(0, Face::bytes)
+        let mut n = self.parents.capacity() * size_of::<i16>()
+            + self.inverse_bind.capacity() * size_of::<M34>()
+            + self.seqs.capacity() * size_of::<Seq>()
+            + self.prims.capacity() * size_of::<(u8, u8)>()
+            + self.materials.capacity() * size_of::<Vec<u16>>()
+            + self.families.capacity() * size_of::<Vec<Submesh>>()
+            + self.joints.capacity() * size_of::<[u8; 4]>()
+            + self.weights.capacity() * size_of::<[f32; 4]>();
+        for s in &self.seqs {
+            n += s.name.capacity() + s.tracks.capacity() * size_of::<Track>();
+            for t in &s.tracks {
+                n += t.turn.capacity() * size_of::<[i16; 4]>();
+                if let Place::Moving { keys, .. } = &t.place {
+                    n += keys.capacity() * size_of::<[u16; 3]>();
+                }
+            }
+        }
+        for m in &self.materials {
+            n += m.capacity() * size_of::<u16>();
+        }
+        for f in &self.families {
+            n += f.capacity() * size_of::<Submesh>();
+        }
+        (n as u64).saturating_add(self.face.as_ref().map_or(0, Face::bytes))
     }
 
     fn sample(&self, seq: u16, time: f32, out: &mut Vec<([f32; 4], [f32; 3])>) {
@@ -321,6 +364,11 @@ pub(crate) struct Face {
 impl Face {
     /// Reads the chunk; `prims` as above. Everything it names is there, or it is refused.
     pub(crate) fn read(chunk: &[u8], prims: &[(u32, u32)]) -> Result<Face, String> {
+        Face::read_within(chunk, prims, None)
+    }
+
+    /// [`Face::read`] under a memory budget: refuses before copying a big records/deltas block.
+    pub(crate) fn read_within(chunk: &[u8], prims: &[(u32, u32)], budget: Option<u64>) -> Result<Face, String> {
         let mut c = Cur(chunk, 0);
         if c.u32()? != FACE_CHUNK || c.u32()? != VERSION {
             return Err("face: not a version 1 chunk".into());
@@ -328,10 +376,26 @@ impl Face {
         let shapes = c.count(MOST_SHAPES, "face shapes")?;
         let n = c.count(MAX_RECORDS, "face records")?;
         let bytes = c.u32()? as usize;
-        let records = c.take(n * 36)?.to_vec();
+        let record_bytes = c.take(n.saturating_mul(36))?;
         let data = c.take(bytes)?;
         let short = |b: &[u8], at: usize| i16::from_le_bytes([b[at], b[at + 1]]);
-        let (mut out, mut deltas) = (Vec::with_capacity(n), Vec::new());
+        let mut total = 0usize;
+        for r in record_bytes.chunks_exact(36) {
+            let count = u32::from_le_bytes([r[32], r[33], r[34], r[35]]) as usize;
+            total = total.checked_add(count).ok_or("face: too many moves")?;
+            if total > MAX_DELTAS {
+                return Err("face: too many moves".into());
+            }
+        }
+        let need = (record_bytes.len() as u64)
+            .saturating_add((n.saturating_mul(size_of::<Record>())) as u64)
+            .saturating_add((total.saturating_mul(size_of::<Delta>())) as u64)
+            .saturating_add((prims.len().saturating_mul(size_of::<(u32, u32)>())) as u64);
+        if budget.is_some_and(|b| need > b) {
+            return Err(format!("{}face would exceed the memory budget", super::glb::OVER_BUDGET));
+        }
+        let records = record_bytes.to_vec();
+        let (mut out, mut deltas) = (Vec::with_capacity(n), Vec::with_capacity(total));
         for r in records.chunks_exact(36) {
             let word = |at: usize| u32::from_le_bytes([r[at], r[at + 1], r[at + 2], r[at + 3]]);
             let (prim, shape) = (usize::from(short(r, 0) as u16), usize::from(short(r, 2) as u16));
@@ -345,9 +409,6 @@ impl Face {
             }
             let first = deltas.len();
             let its = count.checked_mul(16).and_then(|n| at.checked_add(n)).and_then(|e| data.get(at..e)).ok_or("face: a record outside the chunk")?;
-            if first + count > MAX_DELTAS {
-                return Err("face: too many moves".into());
-            }
             for d in its.chunks_exact(16) {
                 let v = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
                 if v >= of.1 {
@@ -399,7 +460,9 @@ impl Face {
     }
 
     fn bytes(&self) -> u64 {
-        (self.deltas.len() * size_of::<Delta>() + self.records.len() * size_of::<Record>()) as u64
+        (self.deltas.capacity() * size_of::<Delta>()
+            + self.records.capacity() * size_of::<Record>()
+            + self.prims.capacity() * size_of::<(u32, u32)>()) as u64
     }
 }
 
@@ -424,10 +487,41 @@ mod tests {
     const WHOLE: [f32; 4] = [0.0, 1.0, 1.0, 2.0];
 
     #[test]
+    fn rig_bytes_counts_every_kept_field() {
+        fn grew(before: &mut u64, r: &Rig) {
+            let n = r.bytes();
+            assert!(n > *before, "{} <= {}", n, *before);
+            *before = n;
+        }
+        let mut r = Rig { parents: vec![], inverse_bind: vec![], seqs: vec![], prims: vec![], materials: vec![], families: vec![], joints: vec![], weights: vec![], face: None };
+        assert_eq!(r.bytes(), 0);
+        let mut n = 0;
+        r.parents.push(-1);
+        grew(&mut n, &r);
+        r.inverse_bind.push([[0.0; 4]; 3]);
+        grew(&mut n, &r);
+        r.prims.push((0, 0));
+        grew(&mut n, &r);
+        r.materials.push(vec![0]);
+        grew(&mut n, &r);
+        r.families.push(vec![Submesh::default()]);
+        grew(&mut n, &r);
+        r.joints.push([0; 4]);
+        grew(&mut n, &r);
+        r.weights.push([0.0; 4]);
+        grew(&mut n, &r);
+        r.seqs.push(Seq { name: "walk".into(), frames: 1, fps: 30.0, looped: false, tracks: vec![] });
+        grew(&mut n, &r);
+        r.seqs[0].tracks.push(Track { turn: vec![[0; 4]], place: Place::Moving { lo: [0.0; 3], size: [1.0; 3], keys: vec![[0; 3]] } });
+        grew(&mut n, &r);
+    }
+
+    #[test]
     fn a_face_moves_only_its_own_vertices() {
         let vertices: Vec<Vertex> = (0..5).map(|i| Vertex { pos: [i as f32, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] }).collect();
         // Part 1 has the vertices 2, 3 and 4. glTF's (x, up, front) is the game's (-x, front, up).
         let f = Face::read(&chunk(&[(1, 2, WHOLE, 0.001, 0, 1)], &[(1, [10, 20, 30], [0, 0, 0])]), &[(0, 2), (2, 3)]).unwrap();
+        assert!(f.bytes() > 0);
         let mut got = Vec::new();
         f.bend(&[0, 0, 255], &vertices, |part, v| got.push((part, v.iter().map(|v| v.pos).collect::<Vec<_>>())));
         assert_eq!(got.len(), 1);
@@ -438,6 +532,17 @@ mod tests {
         for w in [&[0u8, 0, 0][..], &[255, 255, 0], &[]] {
             f.bend(w, &vertices, |_, _| panic!("moved by {w:?}"));
         }
+    }
+
+    #[test]
+    fn face_budget_covers_capacity_and_prims_copy() {
+        let chunk = chunk(&[(0, 0, WHOLE, 0.001, 0, 1000)], &vec![(1u32, [0i16; 3], [0i16; 3]); 1000]);
+        let prims = vec![(0u32, 2u32)];
+        assert!(Face::read_within(&chunk, &prims, Some(4)) .is_err());
+        assert!(Face::read_within(&chunk, &prims, None).is_ok());
+        let size = (36 + size_of::<Record>() + 1000 * size_of::<Delta>() + prims.len() * size_of::<(u32, u32)>()) as u64;
+        assert!(Face::read_within(&chunk, &prims, Some(size)).is_ok());
+        assert!(super::super::glb::over_budget(&Face::read_within(&chunk, &prims, Some(size - 1)).unwrap_err()));
     }
 
     #[test]

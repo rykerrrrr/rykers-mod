@@ -7,38 +7,123 @@ A spot (heading 0, so the drawn box is the map's GTA-local box + at) must:
     (maplab5 dry.py / w5.py's rule; the mounter's zbn\\boxes.pkl + the mounter's realmap1\\data\\index.pkl);
   - if possible, also miss the meshdraw.ini Lost Coast test mesh (at -369, 7860; a test, not a maps.txt spot).
 Of the spots that fit, the one nearest (450, 7760) is taken (5 m grid). Bigger maps should be placed first."""
-import os, json, pickle
+import os, json, math, pickle, shutil
 HERE = os.path.dirname(os.path.abspath(__file__))
-AG = os.path.dirname(HERE)
+ROOT = os.path.dirname(HERE)
+AG = ROOT
 if not os.path.isdir(os.path.join(AG, "zbn")):   # this copy lives in r10\\bigmaps: the measured boxes are read from the shared folder
     AG = os.path.dirname(os.path.dirname(AG))
 TILE = (-1324.9, 1024.0, 7147.9, 8364.8)
 EDGE, GAP, STEP = 10.0, 50.0, 5.0
 CENTER = (450.0, 7760.0)
-REG = os.environ.get("AUTOPIPE_SPOTS") or os.path.join(HERE, "spots.json")   # autopipe: a test run keeps its own registry
+REG = os.environ.get("AUTOPIPE_SPOTS") or os.path.join(os.environ.get("RYKERS_MAPS_OUT") or os.path.join(ROOT, "mount", "out"), "cache", "work", "spots.json")
+LEGACY = os.path.join(HERE, "spots.json")   # where 0.10.1 and earlier kept the registry
 LC_TEST = (-369.0 - 342.33, -369.0 + 78.03, 7860.0 - 13.31, 7860.0 + 95.69)   # d2_lostcoast_full_v2_ropes.glb box + its ini at
 _cache = {}
 
 
+class RegistryError(RuntimeError):
+    """Placement data is unreadable or damaged: don't place from an empty or partial set of obstacles."""
+
+
+def _finite(x):
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return False
+    try:
+        return math.isfinite(x)
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _finite_box(box):
+    return isinstance(box, (list, tuple)) and len(box) == 4 and all(_finite(x) for x in box)
+
+
+class _SafeUnpickler(pickle.Unpickler):
+    ALLOWED = {("builtins", n) for n in ("dict", "list", "tuple", "set", "frozenset", "int", "float", "str", "bytes", "bool", "complex")} | {("collections", "OrderedDict")}
+
+    def find_class(self, module, name):
+        if (module, name) not in self.ALLOWED:
+            raise pickle.UnpicklingError("pickle: class not allowed (%s.%s)" % (module, name))
+        return super().find_class(module, name)
+
+
+def load_pickle(path):
+    """Load the placement data without letting it run arbitrary code."""
+    with open(path, "rb") as f:
+        return _SafeUnpickler(f).load()
+
+
+def _broken(path):
+    try:
+        if os.path.isfile(path):
+            shutil.copyfile(path, path + ".broken")
+    except OSError:
+        pass
+
+
 def hl2_boxes():
-    if not os.path.isfile(os.path.join(os.environ.get("RYKERS_MAPS_OUT") or os.path.join(AG, "mount", "out"), "hl2", "maps_info.json")):
+    p = os.path.join(os.environ.get("RYKERS_MAPS_OUT") or os.path.join(ROOT, "mount", "out"), "hl2", "maps_info.json")
+    if not os.path.isfile(p):
         return []
-    mi = json.load(open(os.path.join((os.environ.get("RYKERS_MAPS_OUT") or os.path.join(AG, "mount", "out")), "hl2", "maps_info.json")))
-    return [("hl2 " + m["map"], (b[0][0], b[1][0], b[0][1], b[1][1])) for m in mi["maps"] for b in [m["draw_bounds_gta_world_m"]]]
+    try:
+        if os.path.getsize(p) > (64 << 20):
+            raise ValueError("maps_info.json is too large")
+        with open(p, encoding="utf-8") as f:
+            mi = json.load(f)
+        if not isinstance(mi, dict) or not isinstance(mi.get("maps"), list):
+            raise ValueError("maps_info.json: not an object with maps")
+        out = []
+        for m in mi["maps"]:
+            if not isinstance(m, dict):
+                raise ValueError("maps_info.json: bad map record")
+            b = m["draw_bounds_gta_world_m"]
+            if not isinstance(b, (list, tuple)) or len(b) < 2 or not isinstance(b[0], (list, tuple)) or not isinstance(b[1], (list, tuple)) \
+                    or len(b[0]) < 2 or len(b[1]) < 2:
+                raise ValueError("maps_info.json: bad bounds")
+            box = (b[0][0], b[1][0], b[0][1], b[1][1])
+            if not _finite_box(box):
+                raise ValueError("maps_info.json: non-finite bounds")
+            out.append(("hl2 " + str(m["map"]), box))
+        return out
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        _broken(p)
+        raise RegistryError("maps_info.json can't be read: HL2 map boxes are unknown, refusing to place a map")
 
 
 def land_boxes():
-    if "land" not in _cache and not os.path.isfile(os.path.join(AG, "realmap1", "data", "index.pkl")):
-        _cache["land"] = None   # no GTA map index here (a player's PC): no own spot, the shared one
     if "land" not in _cache:
-        X = pickle.load(open(os.path.join(AG, "realmap1", "data", "index.pkl"), "rb"))
-        B = pickle.load(open(os.path.join(AG, "zbn", "boxes.pkl"), "rb"))
-        out = []
-        R = (TILE[0] - 700, TILE[1] + 700, TILE[2] - 700, TILE[3] + 700)
-        for lab, a in [("tile %016x" % h, v[0] + v[1]) for h, v in B.items()] + [("file %016x" % o["name"], o["box"][12:18]) for o in X]:
-            if a[5] > 1.0 and max(a[3] - a[0], a[4] - a[1]) <= 600 and a[3] >= R[0] and a[0] <= R[1] and a[4] >= R[2] and a[1] <= R[3]:
-                out.append(("gta " + lab, (a[0], a[3], a[1], a[4])))
-        _cache["land"] = out
+        ip, bp = os.path.join(AG, "realmap1", "data", "index.pkl"), os.path.join(AG, "zbn", "boxes.pkl")
+        ip_ok, bp_ok = os.path.isfile(ip), os.path.isfile(bp)
+        if not ip_ok and not bp_ok:
+            _cache["land"] = None   # no GTA map index here (a player's PC): no own spot, the shared one
+        elif not (ip_ok and bp_ok):
+            for p, ok in ((ip, ip_ok), (bp, bp_ok)):
+                if ok:
+                    _broken(p)
+            raise RegistryError("the GTA placement data is incomplete (%s is missing): refusing to place a map without its obstacles"
+                                % (bp if ip_ok else ip))
+        else:
+            try:
+                X = load_pickle(ip)
+                B = load_pickle(bp)
+                if not isinstance(X, list) or not isinstance(B, dict):
+                    raise ValueError("placement data has the wrong shape")
+                out = []
+                R = (TILE[0] - 700, TILE[1] + 700, TILE[2] - 700, TILE[3] + 700)
+                for lab, a in [("tile %016x" % h, v[0] + v[1]) for h, v in B.items()] + [("file %016x" % o["name"], o["box"][12:18]) for o in X]:
+                    if len(a) < 6 or not all(_finite(v) for v in a[:6]):
+                        raise ValueError("placement data has a non-finite box")
+                    if a[5] > 1.0 and max(a[3] - a[0], a[4] - a[1]) <= 600 and a[3] >= R[0] and a[0] <= R[1] and a[4] >= R[2] and a[1] <= R[3]:
+                        if not _finite_box((a[0], a[3], a[1], a[4])):
+                            raise ValueError("placement data has a non-finite box")
+                        out.append(("gta " + lab, (a[0], a[3], a[1], a[4])))
+                _cache["land"] = out
+            except RegistryError:
+                raise
+            except Exception as e:
+                _cache.pop("land", None)
+                raise RegistryError("the GTA placement data can't be read (%r): refusing to place a map without its obstacles" % (e,))
     return _cache["land"]
 
 
@@ -46,8 +131,61 @@ def hit(r, b, gap):
     return r[0] < b[1] + gap and r[1] > b[0] - gap and r[2] < b[3] + gap and r[3] > b[2] - gap
 
 
+def _read_registry(path):
+    if os.path.getsize(path) > (64 << 20):
+        raise ValueError("spots.json is too large")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError("spots.json: not an object")
+    out = {}
+    for k, v in data.items():
+        if not isinstance(k, str) or not isinstance(v, dict) or not _finite_box(v.get("box")):
+            raise ValueError("spots.json: bad entry %r" % (k,))
+        out[k] = v
+    return out
+
+
+def registry_path():
+    """The registry to read: REG, or the old autopipe\\spots.json when REG has not been made yet by an upgraded install."""
+    if os.path.isfile(REG):
+        return REG
+    if os.path.abspath(LEGACY) != os.path.abspath(REG) and os.path.isfile(LEGACY):
+        return LEGACY
+    return None
+
+
 def registry():
-    return json.load(open(REG)) if os.path.isfile(REG) else {}
+    p = registry_path()
+    if p is None:
+        return {}
+    try:
+        return _read_registry(p)
+    except (OSError, ValueError, TypeError) as e:
+        _broken(p)
+        raise RegistryError("the spots registry (%s) can't be read (%s): refusing to place a map with unknown occupied spots" % (p, e))
+
+
+def save_registry(reg):
+    tmp = REG + ".tmp"
+    try:
+        if not isinstance(reg, dict) or any(not isinstance(k, str) or not isinstance(v, dict) or not _finite_box(v.get("box"))
+                                            for k, v in reg.items()):
+            raise ValueError("spots registry has an invalid entry")
+        d = os.path.dirname(REG)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(reg, f, indent=1, allow_nan=False)
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, REG)
+        return True
+    except (OSError, ValueError, TypeError):
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
 
 
 def find(item, name, lo, hi, save=True):
@@ -93,5 +231,6 @@ def find(item, name, lo, hi, save=True):
     res.update(at=at, box_x0_x1_y0_y1=box, overlaps_lost_coast_ini_test=best[True] is None)
     if save:
         reg[key] = {"box": box, "at_xy": at}
-        json.dump(reg, open(REG, "w"), indent=1)
+        if not save_registry(reg):
+            res["warning"] = "the spots registry (spots.json) could not be written"
     return res

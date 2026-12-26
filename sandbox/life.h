@@ -130,7 +130,7 @@ void getUp() {  // worker fiber
         holdStill(p, false);
     }
     if (!(p == g_life.on)) return;
-    PLAYER::CLEAR_PLAYER_WANTED_LEVEL(p);
+    PLAYER::CLEAR_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX());
     PED::CLEAR_PED_BLOOD_DAMAGE(p);
     FIRE::STOP_ENTITY_FIRE(p, TRUE, TRUE);
     g_life.left = g_life.had = float(g_life.most);

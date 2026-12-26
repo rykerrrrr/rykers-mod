@@ -4,7 +4,7 @@ only knows the map file. A person is a box (hull 1: 32x32x72 units, its middle i
 It also takes the landmark off a level change that would put you in solid rock (a way nobody goes in its own game): you come in at that map's start.
 
   python -I goldstart.py --step <mod folder> <game key> <map> <bsp file> <folder of the made map>"""
-import os, sys, json, math
+import os, sys, json, math, re
 import ctypes as _c, sys as _s
 if _s.platform == "win32" and _s.getwindowsversion().build >= 15063:   # paths of more than 260 letters, for this process only (Windows' switch is off on most PCs); as Go's programs do it
     _p = _c.WinDLL("ntdll").RtlGetCurrentPeb; _p.restype = _c.c_void_p; _c.c_ubyte.from_address(_p() + 3).value |= 0x80
@@ -124,8 +124,13 @@ def blind(b, J, folder):
     for o in J["ents"]:
         if o["class"] != "trigger_changelevel" or o.get("name") or o.get("flags", 0) & 2: continue
         kv = o["kv"]; to, mk, e = str(kv.get("map") or "").lower(), str(kv.get("landmark") or "").lower(), b.ents[o["id"]] if o["id"] < len(b.ents) else {}
-        k = G.model_of(e); f = os.path.join(folder, to + ".bsp")
-        if mk not in mine or not 0 < k < len(b.models) or not os.path.isfile(f): continue
+        k = G.model_of(e)
+        if not re.fullmatch(r"[a-z0-9_-]+", to):
+            continue
+        base = os.path.realpath(folder); f = os.path.realpath(os.path.join(base, to + ".bsp"))
+        if not os.path.normcase(f).startswith(os.path.normcase(base) + os.sep) or not os.path.isfile(f):
+            continue
+        if mk not in mine or not 0 < k < len(b.models): continue
         if to not in seen:
             try: c = G.BSP(open(f, "rb").read(), to); seen[to] = (c, marks(c), trains(c))
             except Exception: seen[to] = None

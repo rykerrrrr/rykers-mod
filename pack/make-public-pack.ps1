@@ -1,5 +1,6 @@
 # Makes the PUBLIC pack (only our own files: the sandbox with maps, the map mounter's scripts, the app) and the Portwatch zip, then check-public-pack.ps1 tries both. Nothing is
-# uploaded, ever: publishing is the owner's step (release\make-release.ps1 signs; the owner uploads by hand). Build first: sandbox\build.bat public, addon\build.bat public, app\build.ps1.
+# uploaded, ever: publishing is the owner's step (release\make-release.ps1 signs; the owner uploads by hand). Build first: sandbox\build.bat public, addon\build.bat public, app\build.ps1, mapdraw\release.sh.
+# The film/photo (-Film) and the menu pictures (-Icons) are not in this source: pass those folders; the defaults for the rest come from this repository.
 #   <Out>\<Name>\                       the folder, as the zip holds it (there it is called just Rykers Mod: short, because Extract All puts a folder with the zip's name round it)
 #   <Out>\<Name>.zip                    for people. Four things in it: the app, READ ME FIRST, the scripts for when the app doesn't work, and files\ with everything else. One says START HERE:
 #                                       the app in a signed pack; in one that isn't signed the folder with the scripts, as the app installs nothing from it (it is in files\ then). The names: refuse-rules.ps1, $Looks
@@ -7,10 +8,10 @@
 # Left out on purpose, whatever is beside the builds: Kerosene and ViceHook (players get them from Americas Launcher), CHECK FOR UPDATES, server.txt and every key,
 # every picture but the listed ones of the menu (-Icons), the suits, Fursuit.asi and FursuitTextures.dll, songs, logs, settings, and everything the mounter ever made.
 # What comes from own-files.txt goes in by path and SHA-256, so a changed script or another film stops here already. New ones: make-own-files.ps1.
-param([string]$Root,                          # the code: sandbox\ and addon\ with their builds; empty: beside this file
-    [string]$Pictures,                        # glow.png and props.txt; empty: <Root>\texture-kit\icons\out
-    [string]$Icons,                           # the menu's pictures, the ones own-files.txt lists; empty: <Root>\icons-public. Never in git
-    [string]$Docs,                            # COPYING, CREDITS.md, SAVES.md, KNOWN-ISSUES.md (as in the public repo's top); empty: <Root>
+param([string]$Root,                          # the code: sandbox\ and addon\ with their builds; empty: the source folder above this script
+    [string]$Pictures,                        # glow.png and props.txt; empty: pack\pictures
+    [string]$Icons,                           # the menu's pictures, the ones own-files.txt lists; empty: <Root>\icons-public (not in this source). Never in git
+    [string]$Docs,                            # COPYING, CREDITS.md, SAVES.md, KNOWN-ISSUES.md; empty: pack\packdocs
     [string]$Out,                             # empty: pack-public\out beside this file
     [string]$Label = 'alpha',                 # the release is <kModVersion>-<Label>, e.g. 0.10.0-alpha; '' for none. In words it is Early Access Alpha
     [string]$Name,                            # empty: Rykers Mod <version> alpha
@@ -19,9 +20,9 @@ param([string]$Root,                          # the code: sandbox\ and addon\ wi
     [string]$WordsFile, [string[]]$Names = @(), [string]$UpdateKeyFile, [string]$Keys, [string[]]$AllowEmail = @(),  # for check-public-pack.ps1
     [ValidateSet('soon', 'on', 'off')][string]$Coop = 'soon',  # playing together: soon (the first public version), on, off. Picks the build and the texts
     [string]$App,                             # Rykers Mod.exe as app\build.ps1 made it; empty: <Root>\app\out\public\Rykers Mod.exe
-    [string]$Film,                            # the folder with background.mp4 and still.jpg; empty: <Root>\appvideo
+    [string]$Film,                            # the folder with background.mp4 and still.jpg; empty: <Root>\appvideo (not in this source)
     [string]$Mounter,                         # the map mounter's scripts, joined; empty: <Root>\mounter
-    [string]$Drawer,                          # RykersMapDraw.dll, once it is tested and its SHA-256 is in own-files.txt. Empty: the slot stays empty, and only a dry run passes
+    [string]$Drawer,                          # RykersMapDraw.dll, once it is tested and its SHA-256 is in own-files.txt; empty: <Root>\mapdraw\out\RykersMapDraw.dll
     [string]$SignWith, [string]$AppKeyFile,   # only the owner: the private key for files\pack.signed (app\tools\sign-pack.ps1 reads it, never this script), and the public half the app was built with
     [string]$SignTool,                        # empty: <Root>\app\tools\sign-pack.ps1
     [string]$OwnFiles,                        # empty: own-files.txt beside this file
@@ -33,11 +34,15 @@ param([string]$Root,                          # the code: sandbox\ and addon\ wi
 $ErrorActionPreference = 'Stop'
 $Names = @($Names | ForEach-Object { $_ -split ',' } | Where-Object { $_ })  # powershell -File gives "a,b" as one word
 $here = $PSScriptRoot; $src = Join-Path $here 'pack-public'
-$Root = if ($Root) { (Get-Item -LiteralPath $Root).FullName } else { $here }
-if (-not $Pictures) { $Pictures = Join-Path $Root 'texture-kit\icons\out' }
-if (-not $Icons) { $Icons = Join-Path $Root 'icons-public' }; if (-not $Docs) { $Docs = $Root }
+$Root = if ($Root) { (Get-Item -LiteralPath $Root).FullName } else { Split-Path -Parent $here }
+if (-not $Pictures) { $Pictures = Join-Path $here 'pictures' }
+if (-not $Icons) { $Icons = Join-Path $Root 'icons-public' }; if (-not $Docs) { $Docs = Join-Path $here 'packdocs' }
 if (-not $App) { $App = Join-Path $Root 'app\out\public\Rykers Mod.exe' }; if (-not $Film) { $Film = Join-Path $Root 'appvideo' }; if (-not $Mounter) { $Mounter = Join-Path $Root 'mounter' }
+if (-not $Drawer) { $Drawer = Join-Path $Root 'mapdraw\out\RykersMapDraw.dll' }
 if (-not $SignTool) { $SignTool = Join-Path $Root 'app\tools\sign-pack.ps1' }; if (-not $OwnFiles) { $OwnFiles = Join-Path $here 'own-files.txt' }
+if (-not (Test-Path -LiteralPath $Pictures -PathType Container)) { throw "There is no -Pictures folder with glow.png and props.txt: $Pictures (pass -Pictures <folder>)" }
+$missingDocs = @(@('COPYING', 'CREDITS.md', 'SAVES.md', 'KNOWN-ISSUES.md') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Docs $_) -PathType Leaf) })
+if (-not (Test-Path -LiteralPath $Docs -PathType Container) -or $missingDocs.Count -gt 0) { throw "There is no -Docs folder with COPYING, CREDITS.md, SAVES.md and KNOWN-ISSUES.md: $Docs (missing: $($missingDocs -join ', '))" }
 . (Join-Path $here 'refuse-rules.ps1')
 if (-not $Out) { $Out = Join-Path $src 'out' }
 function Warn([string]$s) { if ($DryRun) { Write-Host "WARN $s (allowed in a dry run only)" -ForegroundColor Yellow } else { throw "$s. No pack is made" } }
@@ -105,10 +110,12 @@ foreach ($p in @('KeroseneMin', $KeroseneMin), @('KeroseneTested', $KeroseneTest
 # the app, its film and photo, the map mounter and the map drawer: by path and SHA-256
 Copy-Item -LiteralPath $App (Join-Path $dir $look.app)
 $pins = Read-OwnFiles $OwnFiles; if ($pins.Count -lt 50) { throw "$OwnFiles is missing or too short: make-own-files.ps1 writes it" }
+if (@($pins.Keys | Where-Object { $_ -in $AppMedia -and $pins[$_] -ne 'slot' }) -and -not (Test-Path -LiteralPath $Film -PathType Container)) { throw "There is no -Film folder with background.mp4 and still.jpg: $Film (the film and photo are not in this source; pass -Film <folder>)" }
+if (@($pins.Keys | Where-Object { $_ -like "$Put\Rykers\icons\*" -and $pins[$_] -ne 'slot' }) -and -not (Test-Path -LiteralPath $Icons -PathType Container)) { throw "There is no -Icons folder with the menu's pictures: $Icons (the menu pictures are not in this source; pass -Icons <folder>)" }
 foreach ($k in $pins.Keys | Sort-Object) {
     $from = if ($k -in $AppMedia) { Join-Path $Film (Split-Path -Leaf $k) } elseif ($k -like "$Put\Rykers\mounter\*") { Join-Path $Mounter $k.Substring("$Put\Rykers\mounter\".Length) } elseif ($k -like "$Put\Rykers\icons\*") { Join-Path $Icons (Split-Path -Leaf $k) } elseif ($k -eq "$Put\RykersMapDraw.dll") { $Drawer } else { throw "own-files.txt names $k, and this script doesn't know where that is" }
-    if ($pins[$k] -eq 'slot') { if ($from) { throw "own-files.txt has no SHA-256 for $k yet. Put in the one of the tested file first" }; Warn "There is no $k yet (own-files.txt has an empty slot for it)"; continue }
-    if (-not $from -or -not (Test-Path -LiteralPath $from)) { throw "$k is in own-files.txt, but not there: $from" }
+    if ($pins[$k] -eq 'slot') { if ($from -and (Test-Path -LiteralPath $from -PathType Leaf)) { throw "own-files.txt has no SHA-256 for $k yet. Put in the one of the tested file first" }; Warn "There is no $k yet (own-files.txt has an empty slot for it)"; continue }
+    if (-not $from -or -not (Test-Path -LiteralPath $from)) { throw "$k is in own-files.txt, but not there: $from$(if ($k -eq "$Put\RykersMapDraw.dll") { ' (build it with mapdraw\release.sh, or pass -Drawer <file>)' })" }
     if ((Get-FileHash -LiteralPath $from).Hash -ne $pins[$k]) { throw "$k is not the one in own-files.txt. Look at what changed, then run make-own-files.ps1" }
     $to = Join-Path $dir $k; $null = New-Item -ItemType Directory -Force (Split-Path -Parent $to); Copy-Item -LiteralPath $from $to
 }

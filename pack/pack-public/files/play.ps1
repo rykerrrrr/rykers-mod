@@ -20,6 +20,7 @@ function Get-Newer {  # what the helper wrote down last time: also for somebody 
     } catch { }
 }
 try {
+    Enter-UpdateLock
     if (Test-GameRuns) { throw 'The game is already running.' }
     Repair-Saves  # before anything can stop here: whoever took the mod out starts the game from the launcher next
     $beside = [bool]$Mods; $Mods = if ($beside) { Get-ModsFolder $Mods } else { Get-UsualMods }  # beside: vodka.exe was dragged onto PLAY
@@ -49,10 +50,11 @@ try {
         Write-Host "There are no saves in $use, where the game will look. If you have played with Vodka before, don't start a new story now: close the game and start it the way you did then." -ForegroundColor Yellow
     }
     $bin = Join-Path $Launcher 'sources\vodka\target\release'; $exe = Join-Path $bin 'vodka.exe'
-    $c = Read-Setting (Join-Path $Launcher 'config.json')
-    $title = if ($c) { $c.GameExe } else { $null }
-    if (-not $title -and $c -and $c.GameFolder) { $title = Join-Path $c.GameFolder 'game_scarlett_master.exe' }
-    if (-not (Test-Path -LiteralPath $exe) -or -not $title -or -not (Test-Path -LiteralPath $title)) {
+    $c = Read-Setting (Join-Path $Launcher 'config.json'); if ($c -isnot [System.Management.Automation.PSCustomObject]) { $c = $null }
+    $title = if ($c -and $c.GameExe -is [string]) { $c.GameExe } else { $null }  # a JSON array or object is no game path
+    if (-not $title -and $c -and $c.GameFolder -is [string] -and $c.GameFolder) { $title = Join-Path $c.GameFolder 'game_scarlett_master.exe' }
+    $goodTitle = $title -is [string] -and $title -and $title -notmatch '[\x00-\x1F"]' -and [IO.Path]::IsPathRooted($title) -and (Test-Path -LiteralPath $title -PathType Leaf)
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not $goodTitle) {
         if (-not $Check) { Start-Workshop '-Game', ($Game -join ',') }
         throw "Your saves are safe, but I can't find Vodka and the game. Start the game the way you always do: the mod is in. Leave this window open while you play, for the Workshop."
     }
@@ -68,14 +70,15 @@ try {
         if (Test-Path -LiteralPath $at) { Set-Item "env:$($p[0])" $at }
     }
     $console = if ($c.ConsoleMode.vodka -eq 's') { 'series-s' } else { 'series-x' }
-    if ($Check) { "would start: $exe run $title --execute --console $console$(if ($picture) { " with $picture" })"; return }
+    if ($Check) { "would start: $exe run $title --execute --console $console$(if ($picture) { " with $picture" })"; return }  # $title already checked: a plain rooted path without quotes or control letters
     $logs = Join-Path $Larp 'rykers-logs'; New-Item -ItemType Directory -Force $logs | Out-Null; $log = Join-Path $logs 'vodka.log'
     Get-Newer
     if ($picture) { Write-Host "With the picture you set in your launcher: $picture" }
     Write-Host 'Starting. Keep this window open while you play.'
     $p = Start-Process -FilePath $exe -ArgumentList @('run', "`"$title`"", '--execute', '--console', $console) -WorkingDirectory $bin -NoNewWindow -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err"
     $null = $p.Handle
+    Exit-UpdateLock  # the game is started; keep the window for the Workshop without holding the lock while it runs
     Start-Workshop '-Until', $p.Id
     $p.WaitForExit()
     'The game has ended.'
-} catch { Write-Host "`n$($_.Exception.Message)" -ForegroundColor Red; exit 1 }
+} catch { Write-Host "`n$($_.Exception.Message)" -ForegroundColor Red; exit 1 } finally { Exit-UpdateLock }

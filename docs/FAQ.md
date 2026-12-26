@@ -17,7 +17,7 @@ Not from us. We don't provide them, link to them or help with getting them.
 Load your story and walk. It counts down from 3 and starts by itself. Or press `*` twice (Shift and 8 together, or the `*` on the number pad).
 
 **How do I get back to my story?**
-Press `*` twice, then pause menu, Load Game, and load your newest save, at the top of the list. Press `*` when it asks. Nothing you did in sandbox is saved in your story.
+Press `*` twice, then pause menu, Load Game, and load your newest save, at the top of the list. Press `*` when it asks. Nothing you did in sandbox is saved in your story, as long as **Autosave: Story Goes On** (off every time you enter sandbox) was not turned on.
 
 **Can I play my story the normal way, with the mod installed?**
 Yes. Just this once: press `*` while it counts down. Always: turn off Options > Start In Sandbox in the menu. No mods at all: switch off Native mods on the Mods page of Vodka's
@@ -51,7 +51,7 @@ Some only come when you get further into the map.
 Some menu pictures may be missing or not load, most likely those of props from your other games. The prop itself still works.
 
 **Can it break my saves?**
-Install copies them first, and in sandbox the game saves into a copy. Still, keep the copies in Documents\GTA6 save backups.
+Install copies them first, and by default in sandbox the game saves into a copy. If you turn on **Autosave: Story Goes On** in sandbox options, it saves into your real story saves instead. Still, keep the copies in Documents\GTA6 save backups.
 
 **Can I play with friends?**
 Coming soon. The tab is grey in this version.

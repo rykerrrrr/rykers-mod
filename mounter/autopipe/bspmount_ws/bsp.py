@@ -46,7 +46,9 @@ CONTENTS = {"SOLID": 0x1, "WINDOW": 0x2, "AUX": 0x4, "GRATE": 0x8, "SLIME": 0x10
             "HITBOX": 0x40000000}
 
 
-MAX_UNPACKED = 512 << 20   # a packed lump may not claim to unpack to more than 512 MB (guards against a bad header)
+MAX_UNPACKED = 256 << 20   # a packed lump may not unpack to more than 256 MB
+MAX_LZMA_MEM = 128 << 20   # decoder memory (dictionary etc.)
+MAX_CACHE = 256 << 20      # all raw lumps kept in memory together
 
 
 def unlzma(b):
@@ -57,7 +59,14 @@ def unlzma(b):
     if actual > MAX_UNPACKED or 17 + packed > len(b):
         raise ValueError("LZMA lump: sizes out of range (unpacked %d, packed %d, have %d)" % (actual, packed, len(b)))
     alone = b[12:17] + struct.pack("<Q", actual) + b[17:17 + packed]
-    return lzma.LZMADecompressor(format=lzma.FORMAT_ALONE).decompress(alone)[:actual]
+    try:
+        d = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE, memlimit=MAX_LZMA_MEM)
+        out = d.decompress(alone, max_length=actual + 1)   # bounded even when the header lies
+    except lzma.LZMAError as e:
+        raise ValueError("LZMA lump: %s" % e)
+    if len(out) != actual or not d.eof:
+        raise ValueError("LZMA lump: unpacked size differs from the header (%d vs %d)" % (len(out), actual))
+    return out
 
 
 class Window(io.RawIOBase):
@@ -102,6 +111,7 @@ class BSP:
         self.revision, = struct.unpack_from("<i", data, 8 + 16 * 64)
         self.compressed = []
         self._cache = {}
+        self._cached = 0
 
     def span(self, ofs, ln, what):
         """Bounds check: [ofs, ofs+ln) must lie inside the file (Python slices would silently cut or wrap)."""
@@ -116,7 +126,8 @@ class BSP:
         b = self.span(ofs, ln, "lump %d" % i) if ln else b""
         if b[:4] == b"LZMA" and i != GAME_LUMP:
             b = unlzma(b); self.compressed.append(i)
-        self._cache[i] = b
+        if self._cached + len(b) <= MAX_CACHE:   # keep the cache within a total budget
+            self._cache[i] = b; self._cached += len(b)
         return b
 
     def arr(self, i, dt):
@@ -281,13 +292,16 @@ class BSP:
         n, = struct.unpack_from("<i", hdr, 0)
         if n < 0 or 4 + 16 * n > ln:
             raise ValueError("game lump: %d entries do not fit in %d bytes" % (n, ln))
-        out = {}
+        out, total = {}, 0
         entries = [struct.unpack_from("<iHHii", hdr, 4 + 16 * i) for i in range(n)]
         for k, (gid, flags, ver, gofs, glen) in enumerate(entries):
             tag = struct.pack(">i", gid).decode("latin-1")
             b = self.span(gofs, glen, "game lump %r" % tag)  # offsets are from the start of the file
             if flags & 1:
                 b = unlzma(b)
+            total += len(b)
+            if total > MAX_CACHE:
+                raise ValueError("game lumps: more than %d bytes together" % MAX_CACHE)
             out[tag] = (ver, flags, b)
         return out
 

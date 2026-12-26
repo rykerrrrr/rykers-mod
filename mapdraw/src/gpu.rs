@@ -1,10 +1,10 @@
 //! The card's side: meshes and pictures put there by a copy queue of our own (nothing of Vodka's lists or queues is
 //! used for it), the root signature, the pipelines, and the long table of pictures.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -12,7 +12,7 @@ use windows::core::{Result, s};
 
 use crate::meshdraw::glb::{EXTRA_STRIDE, Layer, MATERIAL_RECORD, MaterialExtra, Mesh, PERSON_STRIDE, Submesh, Vertex};
 use crate::meshdraw::skin::Pose;
-use crate::meshdraw::parts::{Bounds, Table, Which};
+use crate::meshdraw::parts::{Bounds, Part, Table, Which};
 use crate::meshdraw::{self, Key, Packing};
 
 /// What a part is drawn with: one pipeline each, in this order.
@@ -102,12 +102,16 @@ pub(crate) const fn arg_bytes(k: usize) -> usize {
 /// What a mesh with a skeleton has more: the file as it was read (its joints and moves), and what each part of each skin
 /// is drawn with. Their records come after the mesh's own, skin by skin.
 pub(crate) struct Rigged {
+    /// The same `Arc<Mesh>` the CPU store holds (an `Arc` clone shares one allocation, not a second mesh copy);
+    /// it keeps the skeleton alive after the mod releases the mesh until the last list reading it is gone.
     pub(crate) cpu: Arc<Mesh>,
     pub(crate) kinds: Vec<Vec<Option<Kind>>>,
 }
 
 /// A mesh on the card.
 pub(crate) struct GpuMesh {
+    /// Registry id for accounting its CPU metadata and any CPU mesh/shared pictures it keeps alive.
+    id: u64,
     buffer: ID3D12Resource,
     textures: Vec<(ID3D12Resource, u32)>,
     pub(crate) vertices: D3D12_VERTEX_BUFFER_VIEW,
@@ -155,15 +159,191 @@ impl GpuMesh {
     }
 }
 
-impl Drop for GpuMesh {
-    fn drop(&mut self) {
-        // The card is done with it (draw.rs keeps every mesh a sent list may read), so its places are free at once.
-        let mut free = FREE.lock().unwrap_or_else(|e| e.into_inner());
-        for (t, slot) in &self.textures {
-            if meshdraw::chunks::last_user(t) {
-                free.push(*slot);
+/// How a live GpuMesh's source CPU mesh is kept for the budget: an `Arc` for a rigged mesh (shared with
+/// `Rigged::cpu`), or only a `Weak` for an ordinary mesh (the CPU store owns it until release).
+enum HeldMesh {
+    Rigged(Arc<Mesh>),
+    Plain(Weak<Mesh>),
+}
+
+struct Held {
+    /// CPU metadata of this GpuMesh (its struct, submeshes/kinds/Table, rigged kinds, registry entry).
+    meta: u64,
+    mesh: HeldMesh,
+    /// GPU resources of an ordinary mesh once its CPU mesh is gone: non-shared part and shared texture charges.
+    gpu_unshared: u64,
+    shared_gpu: Vec<(u64, u64)>,
+}
+
+static GPU_IDS: AtomicU64 = AtomicU64::new(1);
+static HELD_GPUS: Mutex<Option<HashMap<u64, Held>>> = Mutex::new(None);
+
+/// Snapshot of live GpuMesh accounting for `meshdraw::all_bytes`.
+pub(crate) struct GpuAccounting {
+    /// CPU metadata bytes of all live GpuMesh values.
+    pub(crate) meta: u64,
+    /// Rigged CPU meshes (or transiently still-alive ordinary ones) not present in the caller's live mesh list;
+    /// counted once by `chunks::account` for CPU, GPU and shared mip deduplication.
+    pub(crate) held_meshes: Vec<Arc<Mesh>>,
+    /// GPU resources of ordinary meshes whose CPU mesh is gone.
+    pub(crate) gpu_unshared: u64,
+    pub(crate) gpu_shared: Vec<(u64, u64)>,
+}
+
+fn account_entry_bytes() -> u64 {
+    (size_of::<(u64, Held)>() as u64).saturating_mul(2).saturating_add(128)
+}
+
+fn table_bytes(table: &Table) -> u64 {
+    let cap = table.0.capacity() as u64;
+    let buckets = if cap == 0 { 0 } else { cap.saturating_mul(8).div_ceil(7).max(4).next_power_of_two() };
+    let mut n = buckets.saturating_mul((size_of::<((u16, u8), Part)>() + 1) as u64);
+    for p in table.0.values() {
+        n = n.saturating_add((p.submeshes.capacity() as u64).saturating_mul(size_of::<u32>() as u64));
+    }
+    n
+}
+
+fn table_upper(mesh: &Mesh) -> u64 {
+    let nonzero = mesh.submeshes.iter().filter(|s| s.part != 0).count();
+    if nonzero == 0 {
+        return 0;
+    }
+    // HashMap buckets are a power of two; twice the minimum power of two is a safe upper bound.
+    let buckets = (nonzero.saturating_mul(8).div_ceil(7)).max(4).next_power_of_two().saturating_mul(2) as u64;
+    buckets
+        .saturating_mul((size_of::<((u16, u8), Part)>() + 1) as u64)
+        .saturating_add((nonzero as u64).saturating_mul(8))
+}
+
+/// CPU metadata bytes actually held by `g`, with `shared_cap` slots of its accounting charge list.
+fn meta_of(g: &GpuMesh, shared_cap: usize) -> u64 {
+    let mut n = ((size_of::<GpuMesh>() + 2 * size_of::<usize>()) as u64)
+        .saturating_add((g.textures.capacity().saturating_mul(size_of::<(ID3D12Resource, u32)>())) as u64)
+        .saturating_add((g.submeshes.capacity().saturating_mul(size_of::<Submesh>())) as u64)
+        .saturating_add((g.kinds.capacity().saturating_mul(size_of::<Option<Kind>>())) as u64)
+        .saturating_add(table_bytes(&g.parts))
+        .saturating_add(account_entry_bytes())
+        .saturating_add((shared_cap.saturating_mul(size_of::<(u64, u64)>())) as u64);
+    if let Some(r) = &g.rigged {
+        n = n.saturating_add((r.kinds.capacity().saturating_mul(size_of::<Vec<Option<Kind>>>())) as u64);
+        for k in &r.kinds {
+            n = n.saturating_add((k.capacity().saturating_mul(size_of::<Option<Kind>>())) as u64);
+        }
+    }
+    n
+}
+
+/// Conservative upper bound of [`meta_of`] + accounting entry computed from the source mesh before allocating
+/// GpuMesh metadata; the upload path refuses when this peak cannot fit the budget.
+fn meta_upper(mesh: &Mesh) -> u64 {
+    let n = mesh.submeshes.len();
+    let families = mesh.rig.as_ref().map_or(0, |r| r.families.len());
+    let fam_parts: usize = mesh.rig.as_ref().map_or(0, |r| r.families.iter().map(Vec::len).sum());
+    let shared_slots = if mesh.rig.is_some() { 0 } else { mesh.textures.iter().filter(|t| t.share.is_some()).count() };
+    (size_of::<GpuMesh>() + 2 * size_of::<usize>()) as u64
+        + (mesh.textures.len().saturating_mul(size_of::<(ID3D12Resource, u32)>())) as u64
+        + (n.saturating_mul(size_of::<Submesh>())) as u64
+        + (n.saturating_mul(size_of::<Option<Kind>>())) as u64
+        + table_upper(mesh)
+        + account_entry_bytes()
+        + (shared_slots.saturating_mul(size_of::<(u64, u64)>())) as u64
+        + (families.saturating_mul(size_of::<Vec<Option<Kind>>>())) as u64
+        + (fam_parts.saturating_mul(size_of::<Option<Kind>>())) as u64
+}
+
+/// Host buffers `Copier::mesh` creates temporarily (`records`, `extra_stream`) and metadata peak; all checked
+/// against the shared budget before allocating them.
+fn upload_peak_bytes(mesh: &Mesh) -> (u64, u64) {
+    let rig = mesh.rig.as_ref();
+    let families: usize = rig.map_or(0, |r| r.families.iter().map(Vec::len).sum());
+    let records = (mesh.submeshes.len().saturating_add(families)).saturating_mul(MATERIAL_RECORD) as u64;
+    let extra = if !mesh.has_extra() && rig.is_none() {
+        0
+    } else {
+        (mesh.vertices.len().saturating_mul(if rig.is_some() { PERSON_STRIDE } else { EXTRA_STRIDE })) as u64
+    };
+    let meta = meta_upper(mesh).saturating_add(meta_upper(mesh) / 8).saturating_add(1024);
+    (records.saturating_add(extra), meta)
+}
+
+fn register_held(g: &GpuMesh, mesh: &Arc<Mesh>, gpu_unshared: u64, shared_gpu: Vec<(u64, u64)>) {
+    let meta = meta_of(g, shared_gpu.capacity());
+    debug_assert!(meta <= upload_peak_bytes(mesh).1, "GpuMesh metadata {meta} exceeds the checked upload estimate");
+    let mesh = if mesh.rig.is_some() { HeldMesh::Rigged(Arc::clone(mesh)) } else { HeldMesh::Plain(Arc::downgrade(mesh)) };
+    let held = Held { meta, mesh, gpu_unshared, shared_gpu };
+    HELD_GPUS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(g.id, held);
+}
+
+fn unregister_held(id: u64) {
+    let removed = HELD_GPUS.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| m.remove(&id));
+    drop(removed);
+}
+
+/// Test hook: register a synthetic held GpuMesh (no D3D resources needed) with explicit metadata/GPU charges.
+#[cfg(test)]
+pub(crate) fn test_hold(mesh: &Arc<Mesh>, meta: u64, rigged: bool, gpu_unshared: u64, shared_gpu: Vec<(u64, u64)>) -> u64 {
+    let id = GPU_IDS.fetch_add(1, Relaxed);
+    let mesh = if rigged { HeldMesh::Rigged(Arc::clone(mesh)) } else { HeldMesh::Plain(Arc::downgrade(mesh)) };
+    HELD_GPUS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id, Held { meta, mesh, gpu_unshared, shared_gpu });
+    id
+}
+
+/// Test hook: unregister a synthetic held GpuMesh.
+#[cfg(test)]
+pub(crate) fn test_unhold(id: u64) {
+    unregister_held(id);
+}
+
+/// CPU metadata of every live GpuMesh plus CPU/GPU bytes not covered by `live` (the caller's CPU/WAITS/extra
+/// meshes). `live` holds raw pointers of those meshes so no `Arc<Mesh>` is counted twice.
+pub(crate) fn accounting(live: &HashSet<usize>) -> GpuAccounting {
+    let mut out = GpuAccounting { meta: 0, held_meshes: Vec::new(), gpu_unshared: 0, gpu_shared: Vec::new() };
+    let mut seen: HashSet<usize> = HashSet::new();
+    let all = HELD_GPUS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(all) = all.as_ref() {
+        for h in all.values() {
+            out.meta = out.meta.saturating_add(h.meta);
+            match &h.mesh {
+                HeldMesh::Rigged(mesh) => {
+                    let ptr = Arc::as_ptr(mesh) as usize;
+                    if !live.contains(&ptr) && seen.insert(ptr) {
+                        out.held_meshes.push(Arc::clone(mesh));
+                    }
+                }
+                HeldMesh::Plain(weak) => {
+                    if let Some(mesh) = weak.upgrade() {
+                        let ptr = Arc::as_ptr(&mesh) as usize;
+                        if !live.contains(&ptr) && seen.insert(ptr) {
+                            out.held_meshes.push(mesh);
+                        }
+                    } else {
+                        out.gpu_unshared = out.gpu_unshared.saturating_add(h.gpu_unshared);
+                        out.gpu_shared.extend_from_slice(&h.shared_gpu);
+                    }
+                }
             }
         }
+    }
+    out
+}
+
+impl Drop for GpuMesh {
+    fn drop(&mut self) {
+        unregister_held(self.id);
+        // The card is done with it (draw.rs keeps every mesh a sent list may read), so its places are free at once.
+        {
+            let mut free = FREE.lock().unwrap_or_else(|e| e.into_inner());
+            for (t, slot) in &self.textures {
+                if meshdraw::chunks::last_user(t) {
+                    free.push(*slot);
+                }
+            }
+        }
+        // Drop the CPU reference first: `Drop::drop` runs before other fields, so while `rigged` is alive its
+        // `Arc<Mesh>`/shared pictures would look live and `sweep` would keep their cache entry.
+        drop(self.rigged.take());
+        meshdraw::chunks::sweep();
     }
 }
 
@@ -490,7 +670,6 @@ const M_ROUGH: u32 = 2;
 const M_GLOW: u32 = 4;
 const M_DETAIL: u32 = 8;
 const M_BLEND: u32 = 16;
-const M_UNLIT: u32 = 32;
 const M_GLOW_MAP: u32 = 64;
 const M_BASE2: u32 = 128;
 const M_NORMAL2: u32 = 256;
@@ -503,6 +682,8 @@ const M_SHADE: u32 = 16384;
 const M_WATER: u32 = 32768;
 const FLAG_TEXTURED: u32 = 1;
 const FLAG_MAT_ROUGH: u32 = 128;
+/// The material's baked shade (darkness and `M_SHADE`'s map) goes into the G-buffer's indirect light byte.
+const FLAG_SHADE_FULL: u32 = 256;
 const FLAG_DOTS: u32 = 512;
 const MAPS: usize = 9;
 const IDENTITY_UV: [[f32; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
@@ -514,11 +695,14 @@ fn f0enc(f0: f32) -> f32 {
 
 /// A part's record (`cbuffer Material`): the look of `pass.rs` `look_of`, then where its pictures are in the table, then
 /// the part's own colour, cutoff, gloss and F0 (`gpass.rs` `submesh_constants`).
-fn record_of(sub: &Submesh, x: Option<&MaterialExtra>, tangents: bool, weights: bool, at: impl Fn(u32) -> Option<u32>) -> [u32; MATERIAL_RECORD / 4] {
+fn record_of(sub: &Submesh, x: Option<&MaterialExtra>, tangents: bool, weights: bool, baked: bool, at: impl Fn(u32) -> Option<u32>) -> [u32; MATERIAL_RECORD / 4] {
     let mut r = [0u32; MATERIAL_RECORD / 4];
     let mut maps = [None; MAPS];
     let mut t0 = sub.texture;
     let mut sflags = 0;
+    if baked || x.is_some_and(|x| x.shade.is_some()) {
+        sflags |= FLAG_SHADE_FULL;
+    }
     if let Some(x) = x {
         let mut flags = 0u32;
         let mut rough = sub.rough;
@@ -560,9 +744,6 @@ fn record_of(sub: &Submesh, x: Option<&MaterialExtra>, tangents: bool, weights: 
         if let Some((t, scale, factor)) = x.detail {
             put(&mut flags, 3, Some(t), M_DETAIL);
             (detail_scale, detail_factor) = (scale, factor);
-        }
-        if x.unlit {
-            flags |= M_UNLIT;
         }
         put(&mut flags, 8, x.shade, M_SHADE);
         if x.motion.scroll != [0.0; 2] {
@@ -747,6 +928,18 @@ impl Copier {
         if rig.is_some_and(|r| r.joints.len() != mesh.vertices.len() || r.weights.len() != mesh.vertices.len()) {
             return Err(windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, "a person whose vertices have no joints"));
         }
+        // The host buffers built during the upload and the GpuMesh CPU metadata are extra beyond the mesh itself:
+        // verify both peaks fit the shared budget before any of them is allocated.
+        let (temp_peak, meta_peak) = upload_peak_bytes(mesh);
+        let budget = crate::config::get().budget() << 20;
+        let used = crate::meshdraw::memory_used();
+        if used.saturating_add(temp_peak.max(meta_peak)) > budget {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_OUTOFMEMORY,
+                "the mesh does not fit the map memory budget",
+            ));
+        }
+        let records_count = mesh.submeshes.len().saturating_add(rig.map_or(0, |r| r.families.iter().map(Vec::len).sum()));
         let mut m = Coming(Vec::with_capacity(mesh.textures.len()));
         for t in &mesh.textures {
             // Another cell of the map brought this picture.
@@ -769,11 +962,13 @@ impl Copier {
             m.0.push((texture, slot));
         }
         let (tangents, weights) = (!mesh.tangents.is_empty(), !mesh.blend_weights.is_empty());
-        let mut records: Vec<[u32; MATERIAL_RECORD / 4]> = mesh.submeshes.iter().enumerate().map(|(i, s)| record_of(s, mesh.materials.get(i), tangents, weights, |t| m.0.get(t as usize).map(|t| t.1))).collect();
+        let baked = !mesh.darkness.is_empty();
+        let mut records: Vec<[u32; MATERIAL_RECORD / 4]> = Vec::with_capacity(records_count);
+        records.extend(mesh.submeshes.iter().enumerate().map(|(i, s)| record_of(s, mesh.materials.get(i), tangents, weights, baked, |t| m.0.get(t as usize).map(|t| t.1))));
         for s in rig.iter().flat_map(|r| &r.families) {
             // Another skin has a picture of its own, and the maps that go with the first one's don't fit it.
             records.extend(s.iter().zip(&mesh.submeshes).enumerate().map(|(i, (s, first))| {
-                record_of(s, mesh.materials.get(i).filter(|_| s.texture == first.texture), tangents, weights, |t| m.0.get(t as usize).map(|t| t.1))
+                record_of(s, mesh.materials.get(i).filter(|_| s.texture == first.texture), tangents, weights, baked, |t| m.0.get(t as usize).map(|t| t.1))
             }));
         }
         let extra = extra_stream(mesh).unwrap_or_default();
@@ -787,14 +982,25 @@ impl Copier {
         self.bytes(&all, at_index, x)?;
         self.bytes(&all, at_records, bytes_of(&records))?;
         self.send()?;
+        let (extra_len, extra_empty) = (extra.len() as u32, extra.is_empty());
+        drop(extra);
+        drop(records);
+        // Re-check the metadata allocation after the temporary host buffers are gone.
+        if crate::meshdraw::memory_used().saturating_add(meta_peak) > budget {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_OUTOFMEMORY,
+                "the mesh metadata does not fit the map memory budget",
+            ));
+        }
         // SAFETY: a live buffer.
         let va = unsafe { all.GetGPUVirtualAddress() };
         let kinds: Vec<Option<Kind>> = mesh.submeshes.iter().map(kind_of).collect();
         let mut many = [0; KINDS];
         kinds.iter().flatten().for_each(|k| many[*k as usize] += 1);
-        Ok(GpuMesh {
+        let gpu = GpuMesh {
+            id: GPU_IDS.fetch_add(1, Relaxed),
             vertices: D3D12_VERTEX_BUFFER_VIEW { BufferLocation: va, SizeInBytes: v.len() as u32, StrideInBytes: size_of::<Vertex>() as u32 },
-            extra: if extra.is_empty() { card.zero_view } else { D3D12_VERTEX_BUFFER_VIEW { BufferLocation: va + at_extra, SizeInBytes: extra.len() as u32, StrideInBytes: if rig.is_some() { PERSON_STRIDE } else { EXTRA_STRIDE } as u32 } },
+            extra: if extra_empty { card.zero_view } else { D3D12_VERTEX_BUFFER_VIEW { BufferLocation: va + at_extra, SizeInBytes: extra_len, StrideInBytes: if rig.is_some() { PERSON_STRIDE } else { EXTRA_STRIDE } as u32 } },
             indices: D3D12_INDEX_BUFFER_VIEW { BufferLocation: va + at_index, SizeInBytes: x.len() as u32, Format: DXGI_FORMAT_R32_UINT },
             records: va + at_records,
             buffer: all,
@@ -803,10 +1009,27 @@ impl Copier {
             kinds,
             many,
             parts: Table::of(&mesh.submeshes),
-            rigged: rig.map(|r| Rigged { cpu: mesh.clone(), kinds: r.families.iter().map(|f| f.iter().map(|s| person_kind(s, &mesh.textures)).collect()).collect() }),
+            rigged: rig.map(|r| Rigged { cpu: Arc::clone(mesh), kinds: r.families.iter().map(|f| f.iter().map(|s| person_kind(s, &mesh.textures)).collect()).collect() }),
             bbox: mesh.bbox,
             bytes: mesh.gpu_bytes(),
-        })
+        };
+        let (gpu_unshared, shared_gpu) = if rig.is_some() {
+            (0u64, Vec::new())
+        } else {
+            let count = mesh.textures.iter().filter(|t| t.share.is_some()).count();
+            let mut shared = Vec::with_capacity(count);
+            let mut sum = 0u64;
+            for (i, t) in mesh.textures.iter().enumerate() {
+                if let Some(share) = &t.share {
+                    let charge = t.gpu_bytes_at(i);
+                    sum = sum.saturating_add(charge);
+                    shared.push((share.0, charge));
+                }
+            }
+            (mesh.gpu_bytes().saturating_sub(sum), shared)
+        };
+        register_held(&gpu, mesh, gpu_unshared, shared_gpu);
+        Ok(gpu)
     }
 }
 
@@ -872,9 +1095,34 @@ pub(crate) fn round(card: &Card, copier: &mut Copier) {
 
 static BAD: Mutex<Vec<Key>> = Mutex::new(Vec::new());
 
+/// A mesh whose put on the card failed: it will not become pending again until its key is gone/recreated.
+pub(crate) fn bad(k: Key) -> bool {
+    BAD.lock().unwrap_or_else(|e| e.into_inner()).contains(&k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_peak_covers_records_extra_and_metadata() {
+        let mut mesh = Mesh::cube();
+        let (temp, meta) = upload_peak_bytes(&mesh);
+        let records = (mesh.submeshes.len() * MATERIAL_RECORD) as u64;
+        assert_eq!(temp, records);
+        assert!(meta >= size_of::<GpuMesh>() as u64);
+        // A non-zero part creates Table entries: the metadata estimate must include them.
+        mesh.submeshes[0].part = 1;
+        mesh.submeshes[1].part = 2;
+        let (_, meta_table) = upload_peak_bytes(&mesh);
+        assert!(meta_table > meta);
+        let table = Table::of(&mesh.submeshes);
+        assert!(table_upper(&mesh) >= table_bytes(&table));
+        // The extra vertex stream is part of the temporary host peak.
+        mesh.tangents = vec![[0.0; 4]; 3];
+        let (temp_extra, _) = upload_peak_bytes(&mesh);
+        assert_eq!(temp_extra, records + (mesh.vertices.len() * EXTRA_STRIDE) as u64);
+    }
 
     #[test]
     fn weights_always_make_one() {

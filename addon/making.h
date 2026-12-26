@@ -21,6 +21,7 @@ uint64_t blockAt(int slot) { return rd64(__readgsqword(0x58) + uint64_t(slot) * 
 bool inImage(uint64_t p) { return p >= g_base && p < g_base + kImageSize; }
 
 uint64_t programVia(int slot) {
+    if (!guardOpen()) return 0;
     const uint64_t blk = blockAt(slot), ctx = blk ? rd64(blk + 0x1478) : 0;
     const uint64_t vt = ctx ? rd64(ctx) : 0, f4 = vt && inImage(vt) ? rd64(vt + 0x20) : 0;
     if (!f4 || !inImage(f4)) return 0;
@@ -107,6 +108,7 @@ uint64_t resolveStrong(uint32_t handle) {
     return rd64(slots + uint64_t((handle >> 4) & 0xFFFFFF) * stride) & 0x00FFFFFFFFFFFFFFull;
 }
 bool answered(Entity* out, const char** why, uint64_t lent = 0) {  // asks (as lend.h says), and waits for the answer
+    if (!guardOpen()) { *why = "switched off"; return false; }
     const uint64_t task = callLent(lent);
     *why = "no task came back";
     if (!readable(task, 0x40)) return false;
@@ -115,11 +117,13 @@ bool answered(Entity* out, const char** why, uint64_t lent = 0) {  // asks (as l
     *why = "couldn't hold the task";
     if (!uint32_t(holder[0])) return false;
     for (int frame = 0; frame < 300; ++frame) {
+        if (!guardOpen()) { *why = "switched off"; return false; }
         const uint64_t t = resolveStrong(uint32_t(holder[0]));
         if (t && readable(t, 0x40)) {
             const uint64_t* q = reinterpret_cast<const uint64_t*>(t);
             if (((q[2] >> 16) & 0xFF) == 5) {
                 const uint64_t err = q[4], a = q[5], b = q[6];
+                if (!guardOpen()) { *why = "switched off"; return false; }
                 reinterpret_cast<void (*)(void*, void*)>(g_base + kUnpinRva)(holder, nullptr);  // only once it is done
                 *why = err ? "the game refused" : "nothing in the answer";
                 if (err) return false;
@@ -179,6 +183,7 @@ void makeCells(bool car, uint64_t key, Vector3 at, float heading, uint64_t* out)
 void (*g_onMake)(uint64_t key, const Entity* made) = nullptr;  // told before (null) and after: the game has somebody in the world some frames before it answers
 bool make(bool car, uint64_t key, Vector3 at, float heading, Entity* out, const char** why) {
     *out = Entity{};
+    if (!guardOpen()) { *why = "switched off"; return false; }
 #ifdef MAKING_BUILTIN
     InMake busy(out);
 #endif
@@ -197,10 +202,10 @@ bool make(bool car, uint64_t key, Vector3 at, float heading, Entity* out, const 
     }
 #endif
     *why = "this game version isn't known";
-    if (!usable() || !same(kPinRva, kPinSig, sizeof kPinSig) || !same(kUnpinRva, kUnpinSig, sizeof kUnpinSig)) return false;
+    if (!guardOpen() || !usable() || !same(kPinRva, kPinSig, sizeof kPinSig) || !same(kUnpinRva, kUnpinSig, sizeof kUnpinSig)) return false;
     uint64_t lent = 0;
     const uint32_t token = tokenHere(car ? kVehicleTask : kPedTask, &lent, why);
-    if (!token) return false;
+    if (!guardOpen() || !token) return false;
     uint64_t cells[14];
     makeCells(car, key, at, heading, cells);
     cells[13] = token;
@@ -211,6 +216,7 @@ bool make(bool car, uint64_t key, Vector3 at, float heading, Entity* out, const 
 // A thing. ViceHook's spawnObject leaves all the switches off (the same 11 cells, read from ViceHook 0.3.3); here they can be set: moves = [5] of the native, more = [6].
 bool makeObject(uint64_t key, Vector3 at, bool moves, bool more, Entity* out, const char** why, int keep = kRoomKeep) {
     *out = Entity{};
+    if (!guardOpen()) { *why = "switched off"; return false; }
 #ifdef MAKING_BUILTIN
     InMake busy(out);
 #endif
@@ -224,10 +230,10 @@ bool makeObject(uint64_t key, Vector3 at, bool moves, bool more, Entity* out, co
     }
 #endif
     *why = "this game version isn't known";
-    if (!usable() || !same(kPinRva, kPinSig, sizeof kPinSig) || !same(kUnpinRva, kUnpinSig, sizeof kUnpinSig)) return false;
+    if (!guardOpen() || !usable() || !same(kPinRva, kPinSig, sizeof kPinSig) || !same(kUnpinRva, kUnpinSig, sizeof kUnpinSig)) return false;
     uint64_t lent = 0;
     const uint32_t token = tokenHere(kObjectTask, &lent, why);
-    if (!token) return false;
+    if (!guardOpen() || !token) return false;
     uint64_t cells[11] = {key, 0, 0, 0, 1, 0, moves, more, 0, 0, token};
     memcpy(&cells[1], &at, 16);
     nativeInit(kCreateObject);
@@ -248,7 +254,7 @@ struct Fixed {
 };
 Fixed fixedBy(const Entity& e) {
     Fixed f;
-    if (!usable()) return f;
+    if (!guardOpen() || !usable()) return f;
     Entity copy = e;
     const uint64_t p = reinterpret_cast<uint64_t (*)(Entity*)>(g_base + kInnerRva)(&copy);
     if (!readable(p, 0xC0)) return f;
@@ -268,6 +274,7 @@ Fixed fixedBy(const Entity& e) {
     return f;
 }
 bool unfix(const Entity& e, int what = 15) {  // 1, 2, 4: the reasons 1 to 3, 8: "until something hits it". False: not a thing, or the game isn't known
+    if (!guardOpen()) return false;
     const Fixed f = fixedBy(e);
     if (f.type != 4 || !f.part || !f.inst) return false;
     const uint64_t vt = rd64(f.part), fn = vt && inImage(vt) ? rd64(vt + 0x1D8) : 0;

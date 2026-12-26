@@ -9,7 +9,7 @@
 // Which look somebody wears the game doesn't say. So what each look is made of (the items on the person right after it went on) is kept, and before
 // the first change what the person wore: when that is one of the looks seen, it is known which, and R can put it back.
 #include <map>
-struct SkinPerson { uint64_t a = 0; std::vector<uint32_t> was; };
+struct SkinPerson { Ped p; uint64_t model = 0; std::vector<uint32_t> was; };
 std::map<uint64_t, std::map<int, std::vector<uint32_t>>> g_skinItems;  // model: look: the items it is made of
 std::vector<SkinPerson> g_skinWas;                                      // what the people wore before their first change, the last 64
 std::map<uint64_t, std::vector<uint32_t>> g_skinIds;                    // model: the ids of its looks
@@ -25,10 +25,11 @@ std::vector<uint32_t> itemsOn(const Ped& p) {
 }
 uint64_t skinModel(const Ped& p, const char** why) {  // the model whose looks they may wear; 0: not them (why)
     *why = "nobody there";
+    if (!guardOpen() || !usable()) { *why = "not now"; return 0; }
     if (!here(p)) return 0;
     *why = "never the player";
     if (p == PLAYER::PLAYER_PED_ID() || PED::IS_PED_A_PLAYER(p)) return 0;
-    const uint64_t model = vh::invoke<uint64_t>(kModelNative, p);
+    const uint64_t model = ENTITY::GET_ENTITY_MODEL(p);
     *why = "Jason, Lucia and the suits keep their own looks";
     for (int i = 0; i < kLeads; ++i) if (const Ped q = pedOf(i); (here(q) && q == p) || model == leadModel(i)) return 0;
     *why = "the game doesn't know the model";
@@ -45,7 +46,7 @@ int skinIds(uint64_t model, std::vector<uint32_t>* ids) {  // 1 read, 0 the mode
     for (int i = 0; i < kMostSkins; ++i) {
         alignas(16) uint8_t key[16] = {};
         bool read = false;
-        for (int k = 0; k < 3 && !read; ++k) { if (k) WAIT(50); read = guardedLook(number, uint32_t(i), key); }
+        for (int k = 0; k < 3 && !read; ++k) { if (k) WAIT(50); if (!guardOpen()) return ids->clear(), 0; read = guardedLook(number, uint32_t(i), key); }
         if (!read) return ids->clear(), 0;  // asked again next time
         uint32_t id = 0, under = 0;
         memcpy(&id, key, 4);
@@ -59,6 +60,7 @@ int skinIds(uint64_t model, std::vector<uint32_t>* ids) {  // 1 read, 0 the mode
     return 1;
 }
 bool skinWear(const Ped& p, uint64_t model, int index, uint32_t id) {  // worker fiber: waits for the files, up to 10 s
+    if (!guardOpen()) return false;
     const uint32_t number = guardedModel(model);
     alignas(16) uint8_t key[16] = {};
     if (number == kNoModel || !guardedLook(number, uint32_t(index), key)) return false;
@@ -69,17 +71,19 @@ bool skinWear(const Ped& p, uint64_t model, int index, uint32_t id) {  // worker
     memcpy(&k.lo, key, 8);
     memcpy(&k.hi, key + 8, 4);
     const bool in = load(p, {k}, 10.0)[0] != 0;
+    if (!guardOpen()) return false;
     int r = 0;
-    for (int i = 0; i < 20 && !r && !g_faulted && here(p); ++i) {
+    for (int i = 0; i < 20 && !r && !g_faulted && guardOpen() && here(p); ++i) {
         if (i) WAIT(250);
+        if (!guardOpen()) return false;
         const uint64_t ped = pedObject(p);
         r = ped ? guardedEquip(ped, key) : 0;
     }
     logf("skins: look %d (%08X) of model %016llX: %s, %s", index, id, (unsigned long long)model, in ? "loaded" : "NOT LOADED", r > 0 ? "taken" : r ? "FAULT" : "refused");
     return r > 0;
 }
-std::vector<uint32_t>* skinWas(const Ped& p) {
-    for (SkinPerson& s : g_skinWas) if (s.a == p.a) return &s.was;
+std::vector<uint32_t>* skinWas(const Ped& p, uint64_t model) {
+    for (SkinPerson& s : g_skinWas) if (s.p == p && s.model == model) return &s.was;
     return nullptr;
 }
 int skinOf(const Ped& p, uint64_t model, const std::vector<uint32_t>& items) {  // which look these items are; -1: not one seen
@@ -98,10 +102,11 @@ int skinsOf(const Ped& p, int what) {
     if (r < 0) return -3;
     if (what == 0) return r ? int(ids.size()) : 0;
     if (what == 1) return skinOf(p, model, itemsOn(p));
-    const std::vector<uint32_t>* was = skinWas(p);
+    const std::vector<uint32_t>* was = skinWas(p, model);
     return was ? skinOf(p, model, *was) : -1;
 }
 const char* skinPut(const Ped& p, int index) {  // worker fiber; null: on
+    if (!guardOpen()) return "Rykers Mod is off";
     const char* why = "";
     const uint64_t model = skinModel(p, &why);
     if (!model) return why;
@@ -110,14 +115,14 @@ const char* skinPut(const Ped& p, int index) {  // worker fiber; null: on
     if (r < 0) return "this game version isn't supported";
     if (!r || ids.empty()) return "the game has no other looks for them";
     if (index < 0 || index >= int(ids.size())) return "there is no such look";
-    if (!skinWas(p)) {
+    if (!skinWas(p, model)) {
         const std::vector<uint32_t> now = itemsOn(p);
         if (now.empty()) return "their look can't be read now";
         if (g_skinWas.size() >= 64) g_skinWas.erase(g_skinWas.begin());
-        g_skinWas.push_back({p.a, now});
+        g_skinWas.push_back({p, model, now});
     }
     if (!skinWear(p, model, index, ids[size_t(index)])) return g_faulted ? "the game's dressing failed: " W_NAME " is off until the game restarts" : "the look wouldn't go on";
-    for (int i = 0; i < 10 && here(p); ++i) {  // what it is made of, once it has landed
+    for (int i = 0; i < 10 && guardOpen() && here(p); ++i) {  // what it is made of, once it has landed
         WAIT(100);
         const std::vector<uint32_t> now = itemsOn(p);
         if (now.empty()) continue;

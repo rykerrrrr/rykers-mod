@@ -258,7 +258,15 @@ struct Book {
     static Part part(const mjson::Value& j) {
         Part p;
         p.s = sound(j), p.name = low(j.s("sound"));
-        if (const mjson::Value* w = j.get("pos")) { if (w->is(mjson::NUM) && w->num < 0) p.anywhere = true; else if (w->is(mjson::NUM)) p.place = int(w->num); else if (w->is(mjson::STR)) p.anywhere = true; }
+        if (const mjson::Value* w = j.get("pos")) {
+            if (w->is(mjson::NUM)) {
+                if (w->num < 0) p.anywhere = true;
+                else if (w->num <= 100000.0) {
+                    const int at = int(w->num);
+                    if (double(at) == w->num) p.place = at;
+                }
+            } else if (w->is(mjson::STR)) p.anywhere = true;
+        }
         range(j.get("time"), p.every, 1, .1f, 3600);
         return p;
     }

@@ -38,7 +38,7 @@ void away(HMODULE m) {
     g_say = GetTickCount64() + 20000;  // the game may still be loading
 }
 void KEROSENE_CALL rest(void*, double) {  // no natives
-    if (!g_say || GetTickCount64() < g_say) return;
+    if (!g_runs || !g_say || GetTickCount64() < g_say) return;
     g_say = 0;
     g_api->notify(g_api->context, "Two outfit files are in the mods folder. Keep one: F4 says which");
 }

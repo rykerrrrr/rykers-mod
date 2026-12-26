@@ -106,13 +106,14 @@ int inMan(const Ped& p, const std::vector<Worn>& now) {
 // Until her look has stopped changing. false: she can't be read.
 bool settled(const Ped& p, std::vector<Worn>* now, int least) {
     size_t last = 0;
-    for (int i = 0, still = 0; i < 25 && (still < 3 || i < least) && here(p); ++i) {
+    for (int i = 0, still = 0; i < 25 && guardOpen() && (still < 3 || i < least) && here(p); ++i) {
         WAIT(150);
+        if (!guardOpen()) return false;
         if (!wornBy(p, now)) return false;
         still = now->size() == last && last ? still + 1 : 0;
         last = now->size();
     }
-    return here(p) && !now->empty();
+    return guardOpen() && here(p) && !now->empty();
 }
 
 bool loose(const Worn& w) { return coveredBy(w.cat) || inList(kHair, w.cat); }  // comes off and goes on by itself
@@ -130,11 +131,12 @@ bool manOn(const Lead& L, const Ped& p, std::vector<Worn>* now) {
         logf("Lucia's own look: %zu pieces, body type %d (Jason's: %d), held outfit %08X", now->size(), g_swap.type, bodyType(pedOf(JASON)), g_swap.held);
     }
     const int all = int(g_swap.before.size());
-    for (int go = 0; go < 2; ++go) {
+    for (int go = 0; go < 2 && guardOpen(); ++go) {
         if (!wearMan(p)) return false;
         int gone = 0;
-        for (int i = 0; i < 20 && here(p); ++i) {  // it lands some frames later: until hers and the suit are gone
+        for (int i = 0; i < 20 && guardOpen() && here(p); ++i) {  // it lands some frames later: until hers and the suit are gone
             WAIT(150);
+            if (!guardOpen()) return false;
             if (!wornBy(p, now)) return false;
             gone = all - present(g_swap.before, *now, false);
             if (!now->empty() && gone * 2 > all && !suitOnHim(*now)) break;
@@ -155,6 +157,7 @@ bool manOn(const Lead& L, const Ped& p, std::vector<Worn>* now) {
         if (go || held == g_swap.held) return true;
         letHold(L.id, g_swap.held);
         WAIT(400);
+        if (!guardOpen()) return false;
         if (!settled(p, now, 3)) return false;
         if (inMan(p, *now) == 1) return true;
         logf("letting go of the held outfit undid his look: once more, and it stays held");
@@ -164,6 +167,7 @@ bool manOn(const Lead& L, const Ped& p, std::vector<Worn>* now) {
 
 // Lucia as herself again: 1 exactly, 0 herself but some clothes or hair differ, -1 not herself.
 int herself(const Lead& L, const Ped& p, std::vector<Worn>* now) {
+    if (!guardOpen()) return -1;
     if (heldOutfit(L.id) != g_swap.held) letHold(L.id, g_swap.held);
     std::vector<uint32_t> all;
     for (const Worn& w : g_swap.before) {
@@ -176,12 +180,13 @@ int herself(const Lead& L, const Ped& p, std::vector<Worn>* now) {
     const std::vector<uint32_t>* const ways[] = {&all, &all, &none, &all};
     const char* const names[] = {"by every piece she wore", "by every piece again", "from the game's record", "by every piece once more"};
     int best = -1;
-    for (int way = 0; way < 4 && best < 1 && !g_faulted && here(p); ++way) {
+    for (int way = 0; way < 4 && best < 1 && guardOpen() && !g_faulted && here(p); ++way) {
         if (way && ways[way] != &none && ways[way]->empty()) continue;
         if (best == 0 && way > 1) break;  // herself, and dressing her once more didn't change the rest
         if (!dressOnce(p, *ways[way])) { logf("Lucia back %s: refused", names[way]); continue; }
-        for (int i = 0; i < 20 && here(p); ++i) {
+        for (int i = 0; i < 20 && guardOpen() && here(p); ++i) {
             WAIT(150);
+            if (!guardOpen()) return best;
             if (!wornBy(p, now)) return best;
             if (inMan(p, *now) == 0) break;
         }
@@ -205,6 +210,7 @@ int herself(const Lead& L, const Ped& p, std::vector<Worn>* now) {
             for (size_t k = 0; k < keys.size(); ++k) if (got[k]) putOn(p, keys[k]);
         }
         WAIT(500);
+        if (!guardOpen()) return best;
         if (!wornBy(p, now)) return best;
         int missing = 0, other = 0, his = 0;
         for (const Worn& w : g_swap.before)
@@ -215,7 +221,7 @@ int herself(const Lead& L, const Ped& p, std::vector<Worn>* now) {
              hers ? "herself" : "NOT herself", bodyType(p), g_swap.type, missing, other, his, now->size());
         best = !hers ? -1 : missing || his || ownClothes(*now) <= int(hasUndies(*now)) ? 0 : 1;
     }
-    if (best >= 0) swapOver();
+    if (best >= 0 && guardOpen()) swapOver();
     return best;
 }
 std::string backSaid(int r) {

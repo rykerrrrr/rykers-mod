@@ -82,6 +82,7 @@ struct AsLent {  // our context at TLS+0x1478 for one call, with `prog` in its f
     ~AsLent() { if (at) *reinterpret_cast<volatile uint64_t*>(at) = before; }
 };
 uint64_t callLent(uint64_t lent) {  // nativeCall()'s first cell, made as `lent`'s program (0: as the script we run in)
+    if (!guardOpen()) return 0;
     AsLent as(lent);
     if (lent && !as.at) return 0;  // never a lent token in a program it isn't from: it could name another type there
     return nativeCall()[0];

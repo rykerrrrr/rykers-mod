@@ -36,3 +36,4 @@ struct Vector3 {
 
 static_assert(sizeof(Entity) == 16, "two cells");
 static_assert(sizeof(Vector3) == 16, "two cells");
+static_assert(sizeof(Hash) == 4 && sizeof(uint64_t) == 8, "a Hash is one 32-bit half-cell; a model key is one 64-bit cell");
