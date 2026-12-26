@@ -232,15 +232,19 @@ function Read-Signed([string]$k, [string]$kind) {  # its text, or '' and why in 
     } else { $script:why = 'no -AppKeyFile was given' }
     [Text.Encoding]::UTF8.GetString($b)
 }
+$signedOk = $false
 if ($UnsignedOK -and -not @($signed | Where-Object { $rel[$_] })) { Write-Host 'WARN [signed] not signed yet: the app installs nothing from such a folder. Never a release' -ForegroundColor Yellow }
 else {
+    $signedOk = $true
     $l = Read-Signed 'files\pack.signed' 'pack list'; $wrong = @(if ($why) { $why }); $has = @{}
     $n = 0; foreach ($x in $l.TrimEnd("`n") -split "`n") { $n++
         if (($n -eq 1 -and $x -eq 'rykers-mod-pack 1') -or ($n -eq 2 -and $x -match '^version=\d+\.\d+\.\d+$') -or ($n -eq 3 -and $x -eq 'edition=public') -or ($n -gt 3 -and $x -match '^older=[0-9A-F]{64}$')) { continue }
         if ($n -gt 3 -and $x -match '^file=([0-9A-F]{64}) (.+)$') { $has[$Matches[2]] = $Matches[1] } else { $wrong += "line $n is something else" } }
     $wrong += @($rel.Keys | Where-Object { $_ -notin $signed -and $has[$_] -ne (Get-FileHash -LiteralPath $rel[$_].FullName).Hash } | ForEach-Object { "$_ isn't in it as it is" }) + @($has.Keys | Where-Object { -not $rel[$_] } | ForEach-Object { "$_ is in the list only" })
+    if (@($wrong).Count -gt 0) { $signedOk = $false }
     Ck (-not $wrong) 'signed' "files\pack.signed is the owner's and names exactly these files ($($has.Count))$(Short $wrong 3)"
     $l = Read-Signed 'files\tested.signed' 'tested list'; $wrong = @(if ($why) { $why }) + @($l.TrimEnd("`n") -split "`n" | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^(serial=\d+|(runner|rdna)=[\d.]+|maps(rdna)?=(\*|[\d.]+)|(vicehook|kerosene)=[0-9A-F]{64} [\w.-]+)$' } | ForEach-Object { 'a line is something else' })
+    if (@($wrong).Count -gt 0) { $signedOk = $false }
     Ck (-not $wrong) 'signed' "files\tested.signed is the owner's: versions and nothing else$(Short $wrong 3)"
 }
 
@@ -346,12 +350,6 @@ $src = if (Test-Path -LiteralPath $WorkshopHelper) { [IO.File]::ReadAllText($Wor
 if ($NewsAddress) { $src = $src.Replace("`$UpdateAddress = ''", "`$UpdateAddress = '$NewsAddress'").Replace("`$UpdateKey = ''", "`$UpdateKey = '$newsKey'") }
 Ck ($ws -and $ws -ceq $src) 'workshop' 'the Workshop helper is ours, letter for letter, with the update address of this release'
 Ck (([regex]::Matches($ws, '[A-Za-z0-9+/]{512}') | ForEach-Object Value | Select-Object -Unique).Count -eq $(if ($newsKey) { 2 } else { 1 }) -and (Hide-PublicKeys $ws) -notmatch '[A-Za-z0-9+/]{300}') 'workshop' 'it has the Workshop key in it, and no key nobody named'
-if (Test-Path -LiteralPath $WorkshopOffline) {
-    $null = New-Item -ItemType Directory -Force "$To\ws\mods\Rykers\workshop"; [IO.File]::WriteAllText("$To\ws\mods\Rykers\workshop\wanted.txt", "RYKERS WORKSHOP WANTED 1`nmy_first_addon 1.0.0`n")
-    $ErrorActionPreference = 'Continue'; $null = & powershell -NoProfile -ExecutionPolicy Bypass -File "$pack\$wsFile" -Mods "$To\ws\mods" -Addons "$To\ws\RykersMod\addons" -Offline $WorkshopOffline 2>&1; $ErrorActionPreference = 'Stop'
-    $st = if (Test-Path -LiteralPath "$To\ws\mods\Rykers\workshop\status.txt") { [IO.File]::ReadAllText("$To\ws\mods\Rykers\workshop\status.txt") } else { '' }
-    Ck ($st -match '(?m)^list ok \d+ addons' -and $st -match '(?m)^my_first_addon installed 100' -and (Test-Path -LiteralPath "$To\ws\RykersMod\addons\my_first_addon\addon.txt")) 'workshop' 'the helper in this pack takes the real signed list, and gets a real addon from it (no internet used)'
-} else { Ck $false 'workshop' 'workshop-offline (the real signed list and one addon) is missing: the helper of this pack was not tried' }
 $plays = if ($rel['files\play.ps1']) { [IO.File]::ReadAllText($rel['files\play.ps1'].FullName) } else { '' }
 Ck ($plays -match 'workshop-sync\.ps1' -and $plays -match '-Until'', \$p\.Id') 'workshop' 'PLAY starts the helper with the game'
 $def = @(foreach ($x in $files | Where-Object { $_.Extension -in '.ps1', '.cmd', '.bat' }) { if ([IO.File]::ReadAllText($x.FullName) -match '(?i)MpPreference|DisableRealtime|\bRunAs\b|Set-ExecutionPolicy|Unblock-File|netsh|New-NetFirewallRule|schtasks|reg(\.exe)? add|CurrentVersion\\Run') { $x.Name } })
@@ -365,7 +363,17 @@ if ($Portwatch) {
     Ck (Same (Tale "$To\pw") (Tale $in)) 'portwatch' "the Portwatch zip is exactly the mods folder of the pack ($(@($pw | Where-Object { -not $_.EndsWith('/') }).Count) files, nothing else)"
 }
 
-if (-not $LooksOnly) {
+if (-not $LooksOnly -and ($bad -gt 0 -or -not $signedOk)) {
+    Write-Host 'SKIP [scripts] static checks failed or the pack is not signed with the owner''s key: scripts from the zip are not run' -ForegroundColor Yellow
+}
+if (-not $LooksOnly -and $bad -eq 0 -and $signedOk) {
+# ---- The Workshop helper: exactly ours, and with the keys in this pack it takes the real list and gets a real addon ----
+if (Test-Path -LiteralPath $WorkshopOffline) {
+    $null = New-Item -ItemType Directory -Force "$To\ws\mods\Rykers\workshop"; [IO.File]::WriteAllText("$To\ws\mods\Rykers\workshop\wanted.txt", "RYKERS WORKSHOP WANTED 1`nmy_first_addon 1.0.0`n")
+    $ErrorActionPreference = 'Continue'; $null = & powershell -NoProfile -ExecutionPolicy Bypass -File "$pack\$wsFile" -Mods "$To\ws\mods" -Addons "$To\ws\RykersMod\addons" -Offline $WorkshopOffline 2>&1; $ErrorActionPreference = 'Stop'
+    $st = if (Test-Path -LiteralPath "$To\ws\mods\Rykers\workshop\status.txt") { [IO.File]::ReadAllText("$To\ws\mods\Rykers\workshop\status.txt") } else { '' }
+    Ck ($st -match '(?m)^list ok \d+ addons' -and $st -match '(?m)^my_first_addon installed 100' -and (Test-Path -LiteralPath "$To\ws\RykersMod\addons\my_first_addon\addon.txt")) 'workshop' 'the helper in this pack takes the real signed list, and gets a real addon from it (no internet used)'
+} else { Ck $false 'workshop' 'workshop-offline (the real signed list and one addon) is missing: the helper of this pack was not tried' }
 # ---- INSTALL, GO BACK, PLAY and COPY MY SAVES, on made-up folders ----
 $off = 'rykers-supply-check'; $want = Tale $in
 $kerFiles = @{ 'Kerosene\settings.ini' = 's'; 'Kerosene\vehicles.txt' = 'my own list'; 'Kerosene\locales\en-US.ini' = 'en' }

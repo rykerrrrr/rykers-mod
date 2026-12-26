@@ -10,13 +10,62 @@
                                                               Its new floor and the solids of its moving parts go in with it; the old floor is kept as <map>.rfloor.bak-refresh-<date>
 <map>.living.json beside the glb says what was made by which tool. A file that is there without being named in it is the player's: left alone.
 <map>.env.txt is never read, written or deleted."""
-import argparse, json, os, shutil, subprocess, sys, time
+import argparse, json, math, os, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(2, HERE); sys.dont_write_bytecode = True
 import automount as A
 sys.path.insert(2, A.AP)
 import glbparts, living
 
 LAST = {}
+
+
+class RefreshMM:
+    """What automount.convert expects of the map Manager (no queue, no cancel, no progress window here)."""
+    stop, child, now = False, None, ""
+
+    def __init__(self):
+        import jobrun
+        me = self
+        self.stop, self.child, self.children = False, None, []
+
+        class Sub:   # jobrun starts its programs through this: the GoldSource watchdog and a cancel can see/end the one that runs
+            STDOUT, PIPE, DEVNULL = subprocess.STDOUT, subprocess.PIPE, subprocess.DEVNULL
+            TimeoutExpired = subprocess.TimeoutExpired
+
+            @staticmethod
+            def Popen(*x, **k):
+                p = subprocess.Popen(*x, **k)
+                me.children = [q for q in me.children if q.poll() is None]
+                me.children.append(p)   # several steps run at the same time, each started by a thread of its own
+                me.child = p
+                if me.stop:
+                    p.kill()
+                return p
+        jobrun.subprocess = Sub
+
+    def halt(self):
+        """Ends every program of ours that runs."""
+        for p in list(self.children):
+            if p.poll() is None:
+                try:
+                    p.kill()
+                except OSError:
+                    pass
+        self.children = [p for p in self.children if p.poll() is None]
+
+    def check(self): pass
+
+    def priority(self): pass
+
+    def status(self, *a, **kw): pass
+
+    def seconds(self, steps): return {k: 5 for k in steps}
+
+    def left(self, *a): return ""
+
+    def weights(self, steps):
+        steps = list(steps)
+        return {k: int(100.0 * i / max(1, len(steps))) for i, k in enumerate(steps)}
 
 
 def src_key(draw):
@@ -52,6 +101,8 @@ def child(args, log, mb):
 
 def new_glb(S, name, draw, rec, folder, state):
     """The map converted again in a folder of its own; only the finished glb comes over. Nothing listed changes."""
+    if not A.safe_rel(draw, ".glb") or not A.safe_name(name):
+        raise RuntimeError("bad map path")
     if not rec:
         rec = {"name": name, "src": src_key(draw).split("/")[1], "size": 0}
     r = dict(json.loads(json.dumps(rec)), name=name, src=src_key(draw).split("/")[1], status="refresh")
@@ -60,7 +111,7 @@ def new_glb(S, name, draw, rec, folder, state):
     line = A.convert(S, r, "v3" + (rec.get("sha") or "hand" + name)[:8]); glb = os.path.join(A.OUT, *r["outputs"]["glb"].split("/"))
     try:
         same = overlap(os.path.join(A.OUT, *draw.split("/")), glb)
-        if same < 0.7:   # turned props cost 4-15%; a frame only 3 cm off scores 42% at best (measured on two maps)
+        if not math.isfinite(same) or same < 0.7:   # turned props cost 4-15%; a frame only 3 cm off scores 42% at best (measured on two maps)
             raise RuntimeError("the new glb doesn't lie on the old one (%.0f%% the same): kept out" % (100 * same))
         k, to = 0, os.path.join(folder, name + "_full_v3.glb")
         while os.path.exists(to):
@@ -164,12 +215,17 @@ def overlap(old, new, n=1500):
     sys.path.insert(2, os.path.join(A.AG, "maplights", "walk"))
     import floors
     P, Q = [np.asarray(floors.glb_points(p)[0], float) for p in (old, new)]
+    if len(P) == 0 or len(Q) == 0:
+        return 0.0
+    if not (np.isfinite(P).all() and np.isfinite(Q).all()):
+        return 0.0
     rng = np.random.default_rng(1); P = P[rng.choice(len(P), min(n, len(P)), False)]
     key = lambda X: X[:, 0] * 73856093 + X[:, 1] * 19349663 + X[:, 2] * 83492791
     q = np.unique(key(np.floor(Q / .02).astype(np.int64))); hit = np.zeros(len(P), bool)
     for o in np.array(np.meshgrid([-.01, .01], [-.01, .01], [-.01, .01])).T.reshape(-1, 3):
         hit |= np.isin(key(np.floor((P + o) / .02).astype(np.int64)), q)
-    return float(hit.mean())
+    v = float(hit.mean())
+    return v if math.isfinite(v) else 0.0
 
 
 def switch(S, a, mesh_root, only):
@@ -178,10 +234,31 @@ def switch(S, a, mesh_root, only):
         f = l.split("|")
         if not l.startswith("map ") or len(f) != 11 or (only and f[0][4:] not in only):
             continue
-        d = os.path.join(mesh_root, *f[2].split("/")[:-1]); st = living.state(d, f[0][4:]); r = st.get("ready")
-        if not r or not os.path.isfile(os.path.join(d, r["glb"])) or f[2].endswith("/" + r["glb"]):
+        name = f[0][4:]
+        if not A.safe_name(name) or not A.safe_rel(f[2], ".glb"):
             continue
-        g = f[:]; g[2] = f[2].rsplit("/", 1)[0] + "/" + r["glb"]; g[5] = "%.1f" % r["gpu_mb"]; lines[i] = "|".join(g); n += 1; go.append((d, f[0][4:]))
+        d = os.path.join(mesh_root, *f[2].split("/")[:-1])
+        if not A.inside(mesh_root, d):
+            continue
+        st = living.state(d, name); r = st.get("ready")
+        if not isinstance(r, dict):
+            continue
+        glb = r.get("glb")
+        if not isinstance(glb, str) or os.path.basename(glb) != glb or not A.safe_rel(glb, ".glb"):
+            continue
+        newglb = os.path.join(d, glb)
+        if not A.inside(d, newglb) or not os.path.isfile(newglb) or f[2].endswith("/" + glb):
+            continue
+        g = f[:]; g[2] = f[2].rsplit("/", 1)[0] + "/" + glb
+        if not A.safe_rel(g[2], ".glb"):
+            continue
+        try:
+            gpu = float(r["gpu_mb"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not math.isfinite(gpu):
+            continue
+        g[5] = "%.1f" % gpu; lines[i] = "|".join(g); n += 1; go.append((d, name))
         assert g[:2] + g[3:5] + g[6:] == f[:2] + f[3:5] + f[6:]
     if not n:
         S.log("switch: nothing is ready"); return 0
@@ -201,10 +278,27 @@ def main(argv):
     a = p.parse_args(argv); a.maps_txt = os.path.abspath(a.maps_txt); mesh_root = os.path.dirname(os.path.dirname(a.maps_txt)); only = set(filter(None, a.only.split(",")))
     A.K32.SetPriorityClass(A.K32.GetCurrentProcess(), 0x40 if a.idle else 0x4000)
     if a.idle: os.environ["AUTOPIPE_IDLE"] = "1"
-    A.dirs_env(a); S = A.State(a); S.adding_text = lambda n: "Making the doors of %s move" % n; S.n_new = S.n_added = 0
-    if a.glb:   # the map keeps the place it has: the converter's own idea of a spot goes in a throwaway registry
-        import jobrun; r = os.path.join(jobrun.work(A.AP), "logs", "refresh_spots.json"); os.makedirs(os.path.dirname(r), exist_ok=True)
-        shutil.copyfile(os.path.join(A.AP, "spots.json"), r); os.environ["AUTOPIPE_SPOTS"] = r
+    A.dirs_env(a); S = A.State(a); S.MM = RefreshMM(); S.adding_text = lambda n: "Making the doors of %s move" % n; S.n_new = S.n_added = 0
+    if a.glb and not S.dry:   # the map keeps the place it has: the converter's own idea of a spot goes in a throwaway registry
+        import jobrun, spots; r = os.path.join(jobrun.work(A.AP), "logs", "refresh_spots.json"); os.makedirs(os.path.dirname(r), exist_ok=True)
+        src = os.environ.get("AUTOPIPE_SPOTS") or os.path.join(jobrun.work(A.AP), "spots.json")
+        if not os.path.isfile(src) and os.path.isfile(os.path.join(A.AP, "spots.json")):
+            src = os.path.join(A.AP, "spots.json")   # 0.10.1 kept the registry in autopipe: read it for the throwaway copy too
+        if os.path.isfile(src):
+            spots.REG = src
+            try:
+                reg = spots.registry()   # same validation as placement; a broken old registry gets .broken and is not replaced by {}
+            except spots.RegistryError as e:
+                S.log("refresh: %s" % e)
+                return 1
+            with open(r, "w", encoding="utf-8") as f:
+                json.dump(reg, f, indent=1)
+        else:
+            with open(r, "w", encoding="utf-8") as f:
+                f.write("{}\n")
+        os.environ["AUTOPIPE_SPOTS"] = r
+        if "spots" in sys.modules:
+            sys.modules["spots"].REG = r
     if not S.dry and not A.take_lock(S.lock_path):
         print("the map mounter is busy: try again later"); return 3
     try:
@@ -215,7 +309,12 @@ def main(argv):
         for name, L in maps.items():
             if (only and name not in only) or (a.max and n >= a.max):
                 continue
-            draw = L["draw"]; glb = os.path.join(mesh_root, *draw.split("/")); d = os.path.dirname(glb)
+            draw = L["draw"]
+            if not A.safe_name(name) or not A.safe_rel(draw, ".glb"):
+                bad += 1; S.log("refresh: a maps.txt line has a bad path or name, left out"); continue
+            glb = os.path.join(mesh_root, *draw.split("/")); d = os.path.dirname(glb)
+            if not A.inside(mesh_root, glb) or not A.inside(mesh_root, d):
+                bad += 1; S.log("refresh %s: its path leaves the mesh folder, left out" % name); continue
             if not os.path.isfile(glb):
                 continue
             st = living.state(d, name); want = living.missing(d, name, os.path.basename(glb)); g = a.glb and not has_parts(glb) and not st.get("ready")
@@ -243,8 +342,12 @@ def main(argv):
                 S.log("refresh stopped: " + A.LOW); break
             if want:
                 import jobrun; lg = os.path.join(jobrun.work(A.AP), "logs", "refresh_%s.txt" % name); os.makedirs(os.path.dirname(lg), exist_ok=True)
-                rc, s, peak = child([os.path.join(A.AP, "living.py"), src_key(draw), name, *want, "--glb", glb], lg, 6144)[:3]
-                bad += rc != 0; S.log("refresh %s: %s, rc %d, %.1f s" % (name, " ".join(want), rc, s))
+                try:
+                    rc, s, peak = child([os.path.join(A.AP, "living.py"), src_key(draw), name, *want, "--glb", glb], lg, 6144)[:3]
+                except Exception as e:
+                    bad += 1; S.log("refresh %s: %s failed: %s" % (name, " ".join(want), str(e)[:300]))
+                else:
+                    bad += rc != 0; S.log("refresh %s: %s, rc %d, %.1f s" % (name, " ".join(want), rc, s))
             if g:
                 try:
                     new_glb(S, name, draw, rec, d, st := living.state(d, name)); living.save_state(d, name, st)

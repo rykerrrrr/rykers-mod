@@ -403,7 +403,8 @@ void tendPatrols(const Vector3& c, ULONGLONG now) {
 
 // ---- Made in the job ---------------------------------------------------------------------------------------------------------------
 void makePanic(const Order& o, uint32_t run) {
-    auto current = [&] { return g_on && run == g_run && !g_held; };
+    auto current = [&] { return guardOpen() && g_on && run == g_run && !g_held; };
+    if (!guardOpen()) return;
     const char* why = "the model didn't load";
     Entity e;
     std::vector<Ped> men;
@@ -422,9 +423,11 @@ void makePanic(const Order& o, uint32_t run) {
         if (o.role == PATROL) {  // a plain car until it gets its police look
             vh::invoke<void>(0x6641A3E95C5A9BCFull, e, uint64_t(o.squad ? kVanLook : kSquadCarLook[rnd(4)]));
             WAIT(60);
+            if (!guardOpen()) return;
         }
         const int seats = o.role == PANICCAR ? 1 + rnd(2) : o.squad ? 4 : 2;
         for (int i = 0; i < seats && ok; ++i) {
+            if (!guardOpen()) return;
             const uint64_t k = o.role == PANICCAR ? kCivil[rnd(kCivils)] : o.squad || g_heat >= 5 ? kTacticalKeys[rnd(2)] : kPoliceKeys[rnd(4)];
             Ped p;
             if (!current() || !loadModel(k) || !current() || !make(false, k, o.at, o.heading, &p, &why)) { ok = i > 0 && current(); break; }
@@ -433,9 +436,11 @@ void makePanic(const Order& o, uint32_t run) {
             PED::SET_PED_INTO_VEHICLE(p, e, i - 1);
             men.push_back(p);
             WAIT(20);
+            if (!guardOpen()) return;
         }
     }
     if (!ok || !current()) {
+        if (!guardOpen()) return;
         if (!ok && g_on && run == g_run) logf("outbreak: no %s: %s", o.role == CIVIL ? "runner" : o.role == PATROL ? "patrol" : "fleeing car", why);
         for (const Ped& p : men) removeEntity(p);
         removeEntity(e, car);
@@ -501,8 +506,9 @@ void clearPanic() {
                 if (g_changed[i].p == f.d && !g_changed[i].armed) { g_changed.erase(g_changed.begin() + i); break; }
         }
     g_frantic.clear();
-    for (uint64_t k : kCivil) vh::invoke<void>(0xD742B065B5269106ull, k);
-    for (uint64_t k : {kSquadCarKey, kVanKey, kTacticalKeys[0], kTacticalKeys[1]}) vh::invoke<void>(0xD742B065B5269106ull, k);
+    for (uint64_t k : kCivil) releaseModel(k);
+    for (uint64_t k : {kSquadCarKey, kVanKey, kTacticalKeys[0], kTacticalKeys[1]}) releaseModel(k);
+    for (uint64_t k : kPoliceKeys) releaseModel(k);  // patrols made in makePanic and bringPolice
     if (g_screams) logf("outbreak: %d screams, people ran %d times and stood %d, wanted level %d", g_screams, g_ran, g_stood, g_heat);
     g_heat = 0;
 }

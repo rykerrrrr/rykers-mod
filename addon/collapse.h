@@ -2,8 +2,8 @@
 // The city coming apart around the outbreak: big fires and smoke columns, traffic that dies out and cars left behind, the
 // power going, the spread drawn on the map, haze. Included by outbreak.h after warzone.h, inside its namespace.
 //
-// Everything here is a setting or a thing this made, and restoreCity() puts every one of them back. What the functions do is
-// in docs\ADDON.md (1.16); names that the kit's header lacks are called by number.
+// Everything here is a setting or a thing this made, and restoreCity() puts every one of them back. The settings and what each
+// function does are in the outbreak menu rows; names that the kit's header lacks are called by number.
 
 constexpr int kLast = kStageCount - 1;  // the dead world
 struct City { int columns, left, parked; float cars, people; };  // smoke columns over the city, cars left behind (of them: put there by this), how much of the usual traffic and crowd is still about
@@ -42,12 +42,15 @@ void dropFx(int tag) {
         else ++i;
 }
 void KEROSENE_CALL fxJob(void*) {
+    if (!guardOpen()) return;
     const uint32_t run = g_run;
-    for (int ms = 0; ms < 8000 && !STREAMING::HAS_NAMED_PTFX_ASSET_LOADED(kFxFile); ms += 50) {
+    for (int ms = 0; ms < 8000 && guardOpen() && !STREAMING::HAS_NAMED_PTFX_ASSET_LOADED(kFxFile); ms += 50) {
         STREAMING::REQUEST_NAMED_PTFX_ASSET(kFxFile);
         WAIT(50);
+        if (!guardOpen()) return;
         if (!g_on || run != g_run) { g_fxUntil = 0; return; }
     }
+    if (!guardOpen()) return;
     bool can = STREAMING::HAS_NAMED_PTFX_ASSET_LOADED(kFxFile) != FALSE;
     can = can && usable() && program();
     if (!can) {
@@ -56,7 +59,7 @@ void KEROSENE_CALL fxJob(void*) {
         g_fx.clear();
     }
     static int failed = 0;
-    for (int n = 0; can && n < 24; ++n) {
+    for (int n = 0; can && n < 24 && guardOpen(); ++n) {
         size_t i = 0;  // the list can change during a wait: looked through anew each time
         while (i < g_fx.size() && (g_fx[i].handle || g_fx[i].tries >= 3)) ++i;
         if (i >= g_fx.size()) break;
@@ -81,9 +84,9 @@ void KEROSENE_CALL fxJob(void*) {
             }
         }
         if (n % 3 == 2) WAIT(0);
-        if (!g_on || run != g_run) break;  // stop() has cleared them
+        if (!guardOpen() || !g_on || run != g_run) break;  // stop() has cleared them
     }
-    g_fxUntil = 0;
+    if (guardOpen()) g_fxUntil = 0;
 }
 void tendFx(ULONGLONG now) {
     static size_t k = 0;
@@ -314,6 +317,7 @@ std::vector<Dark> g_lamps;
 // own: null for a light whose record is still the one all lamps of its kind share. The command for the strength gives it one of its own first.
 std::vector<float*> lightsOf(const Entity& e, bool own) {
     std::vector<float*> out;
+    if (!guardOpen()) return out;
     const uint64_t thing = fixedBy(e).thing;
     if (!thing) return out;
     const uint32_t h = rd32(thing + 0x9C);
@@ -339,6 +343,7 @@ std::vector<float*> lightsOf(const Entity& e, bool own) {
     return out;
 }
 bool darken(Dark* l) {  // true: it is dark now
+    if (!guardOpen()) return false;
     for (const float* s : lightsOf(l->p, false)) l->was.push_back(*s);
     if (std::none_of(l->was.begin(), l->was.end(), [](float s) { return s > 0; })) return l->was.clear(), false;
     GRAPHICS::_SET_LIGHTS_INTENSITY_FOR_ENTITY(l->p, 0.f);
@@ -346,7 +351,7 @@ bool darken(Dark* l) {  // true: it is dark now
     return !now.empty() && now[0] && *now[0] == 0;
 }
 void lightUp(const Dark& l) {  // each light as it was. Not with the command: that gives all lights of a lamp the same strength, and a street lamp has 640 and more, not 1
-    if (l.was.empty() || !exists(l.p)) return;
+    if (!guardOpen() || l.was.empty() || !exists(l.p)) return;
     const std::vector<float*> now = lightsOf(l.p, true);
     if (now.size() != l.was.size()) return;
     for (size_t i = 0; i < now.size(); ++i) if (now[i] && *now[i] == 0) *now[i] = l.was[i];  // made anew by the game, or given another strength since (the Light tool): it shines already
@@ -357,10 +362,11 @@ void farLights(bool off) {
     GRAPHICS::_DISABLE_FAR_ARTIFICIAL_LIGHTS(off ? TRUE : FALSE);
 }
 void KEROSENE_CALL lampsJob(void*) {  // needs a script thread: lists of things belong to one
+    if (!guardOpen()) return;
     const uint32_t run = g_run;
     if (!usable() || !program()) { g_lampsUntil = GetTickCount64() + 60000; return; }
     if (!g_nearOff) {  // on again
-        while (!g_lamps.empty() && !g_nearOff && g_on && run == g_run) {
+        while (!g_lamps.empty() && guardOpen() && !g_nearOff && g_on && run == g_run) {
             for (int i = 0; i < 40 && !g_lamps.empty(); ++i) {
                 lightUp(g_lamps.back());
                 g_lamps.pop_back();
@@ -379,9 +385,9 @@ void KEROSENE_CALL lampsJob(void*) {  // needs a script thread: lists of things 
         }
         if (set) ITEMSET::DESTROY_ITEMSET(set);
         if (box) VOLUME::DELETE_VOLUME(box);
-        for (size_t i = 0; i < all.size() && g_nearOff && g_on && run == g_run; ++i) {
+        for (size_t i = 0; i < all.size() && guardOpen() && g_nearOff && g_on && run == g_run; ++i) {
             if (i % 50 == 49) WAIT(0);
-            if (!g_nearOff || !g_on || run != g_run) break;
+            if (!guardOpen() || !g_nearOff || !g_on || run != g_run) break;
             if (contains(g_lamps, all[i]) || !exists(all[i]) || g_lamps.size() >= 1500) continue;
             Dark l{all[i], {}};
             dimmed += darken(&l);
@@ -390,7 +396,7 @@ void KEROSENE_CALL lampsJob(void*) {  // needs a script thread: lists of things 
         static int said = 0;
         if (++said <= 6) logf("outbreak: power cut: %d things near you, %d darkened", found, dimmed);
     }
-    if (run == g_run) g_lampsUntil = GetTickCount64() + (g_nearOff ? 2000 : 300);
+    if (run == g_run && guardOpen()) g_lampsUntil = GetTickCount64() + (g_nearOff ? 2000 : 300);
 }
 void restorePower() {
     for (const Dark& l : g_lamps) lightUp(l);
@@ -559,7 +565,7 @@ void restoreCity() {
     clearHaze();
     if (g_sirens) vh::invoke<void>(0x5228E1BFB8B1B049ull, FALSE);
     g_sirens = false;
-    for (uint64_t k : kCarKeys) vh::invoke<void>(0xD742B065B5269106ull, k);
+    for (uint64_t k : kCarKeys) releaseModel(k);
 }
 void tidyCity(const Vector3& c) {
     for (size_t i = 0; i < g_left.size();) {

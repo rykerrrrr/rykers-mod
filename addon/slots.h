@@ -43,6 +43,8 @@ int leadOfPed(const Ped& p) {
 // What somebody wears now, as 16-byte records {key.lo 8, key.hi 4, category 4}: no suit, no part of the body, only keys that look like one.
 // -1: can't be read now; -2: Lucia in the male body (her clothes there aren't hers). Any frame.
 int wornNow(const Ped& p, uint8_t* out, int most) {
+    if (!out || most < 0) return -1;
+    if (!guardOpen()) return -1;
     std::vector<Worn> now;
     if (!usable() || !here(p) || !wornBy(p, &now)) return -1;
     const int lead = leadOfPed(p);
@@ -62,9 +64,9 @@ int wornNow(const Ped& p, uint8_t* out, int most) {
         memcpy(out + n * 16 + 12, &w.cat, 4);
         ++n;
     }
-    static uint64_t told = 0;
-    if (told != p.a) {
-        told = p.a;
+    static Ped told;
+    if (!(told == p)) {
+        told = p;
         logf("slots: worn now on %s: %d pieces, %d body parts left out", lead < 0 ? "another person" : g_leads[lead].name, n, parts);
     }
     return n;
@@ -84,7 +86,7 @@ const char* slotsBlocked(int lead, const Ped& p, const std::vector<Worn>& now) {
 // them, and keepWatch finds nothing to undo. Only the list of this side (sandbox or story, keep.h) changes; the story's waits in g_storyBefore.
 void slotsBefore(int lead, const Ped& p) {
     std::vector<Worn> now;
-    if (lead < 0 || !wornBy(p, &now) || suitOnHim(now)) return;
+    if (!guardOpen() || lead < 0 || !wornBy(p, &now) || suitOnHim(now)) return;
     std::vector<Worn> v;
     for (const Worn& w : now) if (travels(w)) v.push_back(w);
     g_before[lead] = v;
@@ -94,12 +96,14 @@ void slotsBefore(int lead, const Ped& p) {
 // The busy time of the suits: no suit job starts in the middle of this, and this doesn't start in the middle of one.
 struct SlotsBusy {
     bool mine = false;
-    bool take() { if (GetTickCount64() < g_busyUntil) return false; g_busyUntil = GetTickCount64() + 20000; return mine = true; }
-    ~SlotsBusy() { if (mine) g_busyUntil = 0; }
+    bool take() { if (!guardOpen() || GetTickCount64() < g_busyUntil) return false; g_busyUntil = GetTickCount64() + 20000; return mine = true; }
+    ~SlotsBusy() { if (mine && guardOpen()) g_busyUntil = 0; }
 };
 // One piece on, by its 12-byte key; only then the others of the very same category off. Worker fiber only. Null: it's on.
 const char* slotWear(const Ped& p, const uint8_t* key12) {
+    if (!guardOpen()) return "Rykers Mod is off";
     if (!usable()) return "this game version isn't supported";
+    if (!key12) return "that isn't clothing";
     Key k;
     memcpy(&k.lo, key12, 8);
     memcpy(&k.hi, key12 + 8, 4);
@@ -113,11 +117,13 @@ const char* slotWear(const Ped& p, const uint8_t* key12) {
     SlotsBusy busy;
     if (!busy.take()) return "one moment, still changing";
     const bool in = load(p, {k}, 8.0)[0] != 0;
+    if (!guardOpen()) return "Rykers Mod is off";
     if (g_faulted) return "the game objected";
     const bool took = in && putOn(p, k);
     const Worn* w = nullptr;
-    for (int i = 0; in && i < 10 && here(p); ++i) {
+    for (int i = 0; in && i < 10 && guardOpen() && here(p); ++i) {
         WAIT(200);
+        if (!guardOpen()) return "Rykers Mod is off";
         if (!wornBy(p, &now)) break;
         if ((w = wornItem(now, item)) != nullptr) break;
     }
@@ -127,6 +133,7 @@ const char* slotWear(const Ped& p, const uint8_t* key12) {
         for (const Worn& o : now) if (o.item && o.item != item && o.cat == cat && !isSuit(o.item)) takeOff(p, o.item), ++off;
         if (off) WAIT(300);
     } else if (w) takeOff(p, item);  // a part of the body after all: back as it was
+    if (!guardOpen()) return "Rykers Mod is off";
     logf("slots: on %08X (category %08X): %s, %s; %d of the same category taken off", item, cat, in ? "loaded" : "NOT LOADED", w ? "on" : took ? "taken, but not on" : "refused", off);
     if (!in) return "the game didn't load that piece";
     if (!w) return "the game didn't put it on";
@@ -142,6 +149,7 @@ int countIn(const std::vector<Worn>& v, const char* const (&a)[A], const char* c
 }
 // One piece off. Worker fiber only. Null: it's off.
 const char* slotOff(const Ped& p, uint32_t item) {
+    if (!guardOpen()) return "Rykers Mod is off";
     if (!usable()) return "this game version isn't supported";
     std::vector<Worn> now;
     if (!here(p) || !wornBy(p, &now)) return "the look can't be read just now";
@@ -161,8 +169,9 @@ const char* slotOff(const Ped& p, uint32_t item) {
     if (!busy.take()) return "one moment, still changing";
     takeOff(p, item);
     bool gone = false;
-    for (int i = 0; i < 10 && here(p) && !gone; ++i) {
+    for (int i = 0; i < 10 && guardOpen() && here(p) && !gone; ++i) {
         WAIT(200);
+        if (!guardOpen()) return "Rykers Mod is off";
         gone = wornBy(p, &now) && !wornItem(now, item);
     }
     logf("slots: off %08X: %s", item, gone ? "done" : "refused (the game kept it on)");
@@ -173,6 +182,7 @@ const char* slotOff(const Ped& p, uint32_t item) {
 // A model's whole looks, by reading them one after the other: where the reading fails, the id is 0, or it is look 0's again, there are no more. Never
 // Jason's or Lucia's model. Only reads. Worker fiber only.
 int looksOf(uint64_t model, int most) {
+    if (!guardOpen() || !usable()) return 0;
     if (!model || model == leadModel(JASON) || model == leadModel(LUCIA)) return 0;
     most = std::max(0, std::min(most, 32));
     int n = 0;
@@ -191,6 +201,7 @@ int looksOf(uint64_t model, int most) {
 }
 // A whole look of the model somebody else has. Never on Jason or Lucia. Worker fiber only. Null: taken.
 const char* lookWear(const Ped& p, uint64_t model, int index) {
+    if (!guardOpen()) return "Rykers Mod is off";
     if (!usable()) return "this game version isn't supported";
     if (leadOfPed(p) >= 0) return "not on Jason or Lucia";  // the player may be in somebody else's body (the sandbox's Player Model): that one may
     if (!model || model == leadModel(JASON) || model == leadModel(LUCIA)) return "not Jason's or Lucia's look";

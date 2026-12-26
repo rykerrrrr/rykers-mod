@@ -29,15 +29,18 @@ pub(crate) fn grow(b: &mut Bounds, p: [f32; 3]) {
     }
 }
 
-/// The part id in a node's name (`part:<id>`, 1..=[`MAX_PART`]).
-pub(crate) fn part_name(name: &str) -> Option<u16> {
-    let digits = name.strip_prefix("part:")?;
-    // Blender adds `.001` to a name it already has: the id is what is in front of it.
+/// The part id itself: digits (with Blender's optional `.001`) in `1..=MAX_PART`.
+pub(crate) fn part_number(digits: &str) -> Option<u16> {
     let digits = digits.split('.').next()?;
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     digits.parse::<u16>().ok().filter(|id| (1..=MAX_PART).contains(id))
+}
+
+/// The part id in a node's name (`part:<id>`, 1..=[`MAX_PART`]).
+pub(crate) fn part_name(name: &str) -> Option<u16> {
+    part_number(name.strip_prefix("part:")?)
 }
 
 /// One part (in one skin) of a mesh: its submeshes and its box at the rest place, mesh space.

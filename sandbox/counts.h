@@ -41,6 +41,7 @@ std::atomic<ULONGLONG> g_wroteAt{0};
 bool g_worldSafe = true;   // false: the way-in save can't be put in the bottom slot, so only "my story save" is offered
 bool g_slotProven = false; // the real bottom slot holds the way-in save, as long as the lock has not opened since
 bool g_reloaded = false;
+std::atomic<bool> g_cancel{false};  // the add-on is being taken out: the copy thread stops and is waited for
 const wchar_t* const kMark = L"RYKERS_SANDBOX_COUNTS";  // in this process only: so that a reload of the add-ons can say what happened
 
 bool on() { return g_phase == ON || g_phase == LOCKING; }           // the game saves for real
@@ -67,34 +68,49 @@ HANDLE rawOpen(const wstring& path, ACCESS_MASK want, ULONG how, ULONG opts, ULO
     HANDLE h = INVALID_HANDLE_VALUE;
     return create(&h, want | SYNCHRONIZE, &o, &io, nullptr, FILE_ATTRIBUTE_NORMAL, share, how, opts | kSync, nullptr, 0) >= 0 ? h : INVALID_HANDLE_VALUE;
 }
-// Every file below `root` as \folder\file. False: something can't be listed, or leads elsewhere (a link).
-bool rawList(const wstring& root, const wstring& at, std::vector<wstring>* files, std::vector<wstring>* dirs) {
+// Every file below `root` as \folder\file. False: something can't be listed, leads elsewhere (a link), or is too deep or too many.
+constexpr int kMaxDepth = 16;
+constexpr size_t kMaxEntries = 20000;  // as coopsave.h: a broken or hostile tree never holds this thread without bound
+constexpr ULONGLONG kMostBytes = 2ull << 30;  // of all saves together, as coopsave.h
+bool rawList(const wstring& root, const wstring& at, std::vector<wstring>* files, std::vector<wstring>* dirs, int depth = 0) {
+    if (g_cancel || depth > kMaxDepth) return false;
     const HANDLE h = rawOpen(root + at, FILE_LIST_DIRECTORY, kOpen, kDir);
     if (h == INVALID_HANDLE_VALUE) return false;
     std::vector<char> buf(64 << 10);
     std::vector<wstring> below;
     bool good = true, first = true;
     for (;; first = false) {
+        if (g_cancel) { CloseHandle(h); return false; }
         if (!GetFileInformationByHandleEx(h, first ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo, buf.data(), DWORD(buf.size()))) {
             good = good && GetLastError() == ERROR_NO_MORE_FILES;
             break;
         }
         for (const FILE_ID_BOTH_DIR_INFO* e = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(buf.data());; e = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(reinterpret_cast<const char*>(e) + e->NextEntryOffset)) {
+            if (g_cancel) { CloseHandle(h); return false; }
             const wstring name(e->FileName, e->FileNameLength / 2);
             if (name != L"." && name != L"..") {
                 if (e->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) good = false;
-                else if (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) below.push_back(at + L"\\" + name);
-                else files->push_back(at + L"\\" + name);
+                else {
+                    if (files->size() + dirs->size() + below.size() >= kMaxEntries) { CloseHandle(h); return false; }
+                    if (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) below.push_back(at + L"\\" + name);
+                    else files->push_back(at + L"\\" + name);
+                }
             }
             if (!e->NextEntryOffset) break;
         }
     }
     CloseHandle(h);
-    for (const wstring& d : below) {
-        dirs->push_back(d);
-        good = good && rawList(root, d, files, dirs);
+    if (!good || below.empty()) return good;
+    if (depth >= kMaxDepth) return false;
+    const size_t from = dirs->size();
+    dirs->insert(dirs->end(), below.begin(), below.end());  // all counted before any child is read, as coopsave.h does
+    const size_t to = dirs->size();
+    for (size_t i = from; i < to; ++i) {
+        if (g_cancel) return false;
+        const wstring d = (*dirs)[i];
+        if (!rawList(root, d, files, dirs, depth + 1)) return false;
     }
-    return good;
+    return true;
 }
 struct Times { FILETIME made, used, written; };
 bool readAll(HANDLE h, std::vector<char>* out, Times* when) {  // closes it
@@ -165,10 +181,14 @@ bool rawTale(const wstring& root, Tale* t, std::vector<wstring>* dirs) {
     std::vector<wstring> files;
     dirs->clear();
     t->clear();
-    if (!rawList(root, L"", &files, dirs)) return false;
+    if (g_cancel || !rawList(root, L"", &files, dirs)) return false;
+    ULONGLONG total = 0;
     for (const wstring& f : files) {
+        if (g_cancel) return false;
         std::vector<char> d;
         if (!rawRead(root + f, &d)) return false;
+        if (d.size() > kMostBytes - total) return false;
+        total += d.size();
         (*t)[f] = told(d);
     }
     return true;
@@ -206,25 +226,30 @@ bool keepCopy(const wstring& story, const Tale& t, const std::vector<wstring>& d
     *why = "the disk is nearly full";
     ULONGLONG size = 0;
     for (const auto& f : t) size += f.second.first;
+    if (g_cancel) return false;
     if (!copyplace::roomFor(end, size)) return false;
     *why = "the copy in Documents couldn't be made";
     const wstring to = copyplace::unfinished(end);  // this name until it is whole
     if (GetFileAttributesW(end.c_str()) != INVALID_FILE_ATTRIBUTES || GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES || !makeDirs(to)) return false;
     for (const wstring& d : dirs)
-        if (!makeDirs(to + d)) return false;
+        if (g_cancel || !makeDirs(to + d)) return false;
     for (const auto& f : t) {
+        if (g_cancel) return false;
         std::vector<char> d, back;
         Times when;
         *why = "a save couldn't be read";
         if (!rawRead(story + f.first, &d, &when) || told(d) != f.second) return false;
+        if (g_cancel) return false;
         *why = "the copy in Documents couldn't be written (is the disk full?)";
         if (!writeAll(CreateFileW((to + f.first).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr), d, &when)) return false;
         stall(L"copying");
+        if (g_cancel) return false;
         *why = "the copy in Documents isn't the same as your saves";
         if (!readAll(CreateFileW((to + f.first).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr), &back, nullptr) || back != d) return false;
     }
     *why = "the copy in Documents couldn't get its name: another program is using it";
-    return copyplace::finish(to, end);
+    if (g_cancel) return false;
+    return copyplace::finish(to, end, &g_cancel);
 }
 
 // ---- Step 2: the way-in save in the real bottom slot -------------------------------------------------------------------------
@@ -269,6 +294,7 @@ std::vector<char> slotManifest(const std::vector<char>& m) {
 }
 enum Slot { SLOT_NONE = -1, SLOT_USED = 0, SLOT_MADE = 1, SLOT_WAS = 2, SLOT_FAILED = -2 };  // NONE: no autosave to put there. WAS: it holds the way-in save already
 Slot bottomSlot(const wstring& story, const Tale& t, const std::vector<wstring>& dirs, Tale* added) {
+    if (g_cancel) return SLOT_FAILED;
     const wstring a = newest(t, L"SARC0015");
     if (a.empty()) return SLOT_NONE;
     const wstring parent = a.substr(0, a.find(L"\\SARC0015~")), slot = parent + L"\\SARC0014~";
@@ -289,12 +315,12 @@ Slot bottomSlot(const wstring& story, const Tale& t, const std::vector<wstring>&
     swprintf(name, 40, L"\\SARC0014~%016llx", hashOf("SARC0014", 8));  // the runner's folder name: the save's name and a hash of it
     swprintf(temp, 80, L"\\sandbox-bottom-%lu-%llu.tmp", GetCurrentProcessId(), GetTickCount64());  // a dot and no ~: the runner passes it by
     const wstring stage = story + parent + temp, to = story + parent + name;
-    if (rawThere(to) || !rawMakeDir(stage)) return SLOT_FAILED;
+    if (g_cancel || rawThere(to) || !rawMakeDir(stage)) return SLOT_FAILED;
     std::vector<char> b0, b1, bm;
-    bool good = rawMakeDir(stage + L"\\v1") && rawWriteNew(stage + L"\\v1\\0", d0, &w0) && rawWriteNew(stage + L"\\v1\\1", d1, &w1) && rawWriteNew(stage + L"\\v1\\manifest", sm, nullptr);
-    good = good && rawRead(stage + L"\\v1\\0", &b0) && rawRead(stage + L"\\v1\\1", &b1) && rawRead(stage + L"\\v1\\manifest", &bm) && b0 == d0 && b1 == d1 && bm == sm;
+    bool good = !g_cancel && rawMakeDir(stage + L"\\v1") && rawWriteNew(stage + L"\\v1\\0", d0, &w0) && rawWriteNew(stage + L"\\v1\\1", d1, &w1) && rawWriteNew(stage + L"\\v1\\manifest", sm, nullptr);
+    good = good && !g_cancel && rawRead(stage + L"\\v1\\0", &b0) && rawRead(stage + L"\\v1\\1", &b1) && rawRead(stage + L"\\v1\\manifest", &bm) && b0 == d0 && b1 == d1 && bm == sm;
     stall(L"staged");
-    good = good && rawRename(stage, to);
+    good = good && !g_cancel && rawRename(stage, to);
     stall(L"renamed");
     if (!good) {  // our own half-made folder goes again, by the names just given
         for (const wchar_t* f : {L"\\v1\\0", L"\\v1\\1", L"\\v1\\manifest"}) rawRemoveOwn(stage + f, false);
@@ -317,22 +343,24 @@ struct Ready {
     wstring content;  // one of the story's saves, for the world as it is now
 };
 Ready g_ready;
-std::atomic<bool> g_working{false}, g_done{false};
+std::atomic<bool> g_working{false}, g_done{false}, g_abandoned{false};
 int g_choice = FROM_STORY;
 HANDLE g_thread = nullptr;
 
 Ready getReady(int choice) {
     Ready r;
+    if (g_cancel) return r.why = "cancelled", r;
     const wstring story = storyDir(), docs = backupsDir();
     r.why = "the save folder or Documents wasn't found";
     if (story.empty() || docs.empty()) return r;
     Tale t, after;
     std::vector<wstring> dirs, dirs2;
     r.why = "your save folder couldn't be read";
-    if (!rawTale(story, &t, &dirs) || t.empty()) return r;
+    if (g_cancel || !rawTale(story, &t, &dirs) || t.empty()) return r;
     r.why = "a save was half written: try again in a moment";
     for (const wstring& d : dirs)
         if (d.size() > 4 && !d.compare(d.size() - 4, 4, L".new")) return r;
+    if (g_cancel) return r.why = "cancelled", r;
     r.files = int(t.size());
     SYSTEMTIME n;
     GetLocalTime(&n);
@@ -341,17 +369,21 @@ Ready getReady(int choice) {
     wstring to = docs + stamp;
     for (wchar_t more = L'b'; more <= L'f' && GetFileAttributesW(to.c_str()) != INVALID_FILE_ATTRIBUTES; ++more) to = docs + stamp + L" " + more;  // a second one in the same second
     if (!keepCopy(story, t, dirs, to, &r.why)) return r;
+    if (g_cancel) return r.why = "cancelled", r;
     r.why = "your saves changed while they were copied: try again";
     if (!rawTale(story, &after, &dirs2) || after != t) return r;
+    if (g_cancel) return r.why = "cancelled", r;
     Tale added;
     r.slot = bottomSlot(story, t, dirs, &added);
     r.why = "a second copy of your last autosave couldn't be made";
     if (r.slot == SLOT_FAILED) return r;
+    if (g_cancel) return r.why = "cancelled", r;
     if (r.slot == SLOT_MADE) g_wroteAt = GetTickCount64();
     Tale now = t;
     now.insert(added.begin(), added.end());
     r.why = "your save folder isn't as expected after your last autosave was copied";
     if (!rawTale(story, &after, &dirs2) || after != now) return r;
+    if (g_cancel) return r.why = "cancelled", r;
     r.ok = true;
     r.why = "";
     const wstring a = newest(t, L"SARC0015");
@@ -391,6 +423,7 @@ void turnOff(const char* say) {
     notify(say);
 }
 void click(int what) {
+    if (g_abandoned) return notify("Autosave is off until the game is restarted: its last copy thread didn't stop in time");
     const ULONGLONG t = GetTickCount64();
     const SandboxInfo i = now();
     if (g_phase == PREPARING || g_phase == TO_WORLD || g_phase == LOCKING) return notify("Autosave: one moment");
@@ -417,6 +450,7 @@ void click(int what) {
     if (g_working.exchange(true)) return notify("Autosave: one moment");
     g_choice = what;
     g_done = false;
+    g_cancel = false;
     if (g_thread) CloseHandle(g_thread);
     g_thread = CreateThread(nullptr, 0, readyThread, nullptr, 0, nullptr);
     if (!g_thread) { g_working = false; to(OFF); return notify("Autosave stays off: the game is out of threads"); }
@@ -573,12 +607,54 @@ bool sign(const SandboxInfo& i, bool clean) {
     drawText(g_phase == LOCKING ? "Until it is locked, this still counts" : "Everything you do counts and is saved in your story", .5f, .042f, .017f, menu::kText, 1);
     return true;
 }
+void keepCode() {  // a file call still running after the wait: keep our code mapped, so it never returns into unloaded code
+    HMODULE m = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCWSTR>(&g_cancel), &m)) return;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&g_cancel), &m) && m) {
+        wchar_t path[600];
+        const DWORD n = GetModuleFileNameW(m, path, 600);
+        if (n && n < 600) LoadLibraryW(path);
+    }
+}
+constexpr DWORD kStopWait = 2000, kStopAfterCancel = 6000;  // ms: 8 s in all, over copyplace::finish's whole 5 s retry (which also stops on g_cancel at once)
 void stop() {  // the add-on is taken out (Insert): not while its thread still runs in it
-    if (g_thread) WaitForSingleObject(g_thread, 60000), CloseHandle(g_thread);
-    g_thread = nullptr;
+    if (g_abandoned) return;
+    g_cancel = true;
+    bool joined = true;
+    if (g_thread) {
+        DWORD w = WaitForSingleObject(g_thread, kStopWait);
+        if (w == WAIT_TIMEOUT) {
+            CancelSynchronousIo(g_thread);  // a file call that is holding the thread: let it come back early
+            w = WaitForSingleObject(g_thread, kStopAfterCancel);
+        }
+        if (w != WAIT_OBJECT_0) {  // still in a file call: never free its code or hand the module to an unloader
+            g_abandoned = true;
+            g_cancel = true;  // stays set: the old thread must never see it cleared
+            to(OFF);          // and this state stays settled across a reload of the pinned module
+            g_working = false;
+            g_done = false;
+            keepCode();
+            joined = false;
+        }
+        CloseHandle(g_thread);
+        g_thread = nullptr;
+    }
+    if (joined) {
+        g_working = false;
+        g_done = false;
+    }
 }
 void start() {  // the add-on begins: off, whatever was
     g_reloaded = !env(kMark).empty();
+    if (g_abandoned) {  // a pinned module keeps its state: never leave the box in a working phase, and never start over the old thread
+        to(OFF);
+        g_working = false;
+        g_done = false;
+        return;
+    }
+    g_cancel = false;
+    g_working = false;
+    g_done = false;
     mark(false);
 }
 }  // namespace counts

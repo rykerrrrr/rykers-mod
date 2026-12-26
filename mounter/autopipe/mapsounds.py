@@ -70,12 +70,19 @@ def text(fs, p):
     return None if b is None else b.decode("utf-16" if b[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1", "replace")
 
 
+def _manifest_file(f, prefix="scripts/"):
+    p = str(f or "").strip().replace("\\", "/").lower()
+    if "\x00" in p or ":" in p or not p.startswith(prefix) or any(x in ("", ".", "..") for x in p.split("/")):
+        return None
+    return p
+
+
 def scripts(fs, name):
     """sound script name -> its block, the map's own file last (it wins)"""
     files = re.findall(r'"(?:precache_file|preload_file|autocache_file|declare_file)"\s+"([^"]+)"', text(fs, "scripts/game_sounds_manifest.txt") or "", re.I)
     out = {}
-    for f in files + ["maps/%s_level_sounds.txt" % name]:
-        for k, v in blocks(text(fs, f.lower().replace("\\", "/")) or ""):
+    for f in [p for p in (_manifest_file(x) for x in files) if p] + ["maps/%s_level_sounds.txt" % name]:
+        for k, v in blocks(text(fs, f) or ""):
             if isinstance(v, list):
                 out[k] = v
     return out
@@ -84,8 +91,8 @@ def scripts(fs, name):
 def soundscapes(fs, name):
     files = re.findall(r'"file"\s+"([^"]+)"', text(fs, "scripts/soundscapes_manifest.txt") or "", re.I)
     out = {}
-    for f in files + ["scripts/soundscapes_%s.txt" % name]:
-        for k, v in blocks(text(fs, f.lower().replace("\\", "/")) or ""):
+    for f in [p for p in (_manifest_file(x) for x in files) if p] + ["scripts/soundscapes_%s.txt" % name]:
+        for k, v in blocks(text(fs, f) or ""):
             if isinstance(v, list):
                 out.setdefault(k, v)
     return out
@@ -138,7 +145,8 @@ class Maker:
         w = w.lower().replace("\\", "/").strip().lstrip(MARKS)
         if w in self.files:
             return self.files[w]
-        d = self.fs.read("sound/" + w) if w and ".." not in w else None
+        bad = not w or w.startswith("/") or ":" in w or "\x00" in w or any(x in ("", ".", "..") for x in w.split("/"))
+        d = self.fs.read("sound/" + w) if not bad else None
         r = None
         if d:
             h = hashlib.sha1(d).hexdigest()[:16] + ".wav"; p = os.path.join(self.dir, h)

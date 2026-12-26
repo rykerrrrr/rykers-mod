@@ -53,9 +53,17 @@ struct Kept {
     share: Weak<Share>,
     texture: glb::Texture,
 }
-/// The pictures the meshes in the store share. An entry whose last mesh went is dropped at the next look.
+/// The pictures the meshes in the store share. An entry whose last mesh went is dropped on a mesh release, on
+/// `meshdraw::clear`, and at the next look.
 static PICTURES: Mutex<Option<HashMap<PictureKey, Kept>>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// Drops the pictures no mesh uses any more, with their CPU mip levels.
+pub(crate) fn sweep() {
+    if let Some(all) = PICTURES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        all.retain(|_, k| k.share.strong_count() > 0);
+    }
+}
 
 /// Where a cell's pictures are, and their cap: what [`glb::read_with`] asks for an image with `rykers_tex`.
 pub(crate) struct Pictures {
@@ -72,34 +80,102 @@ impl Pictures {
         self.cap
     }
 
-    pub(crate) fn get(&self, name: &str, kind: glb::Use, limits: &glb::Limits) -> Result<glb::Texture, String> {
+    /// Gets a shared picture; `peak` is this load's transient ceiling for new allocations (None: measures only).
+    /// Returns the texture and whether its mips were just decoded (false: another live mesh already holds them).
+    pub(crate) fn get(&self, name: &str, kind: glb::Use, limits: &glb::Limits, peak: Option<u64>) -> Result<(glb::Texture, bool), String> {
         if !picture_name(name) {
             return Err("glb: a shared picture's name is not allowed".into());
         }
         let key = (self.dir.join(format!("{name}.png")), self.cap.unwrap_or(0), kind as usize, (limits.compress, limits.data_half, limits.keep_side));
         let mut all = PICTURES.lock().unwrap_or_else(|e| e.into_inner());
         let all = all.get_or_insert_with(HashMap::new);
+        all.retain(|_, k| k.share.strong_count() > 0);
         if let Some(k) = all.get(&key)
             && let Some(share) = k.share.upgrade()
         {
-            return Ok(glb::Texture { share: Some(share), ..k.texture.clone() });
+            // Same mips Arc as the first mesh: no copy, only this Texture header.
+            return Ok((glb::Texture { share: Some(share), ..k.texture.clone() }, false));
         }
-        all.retain(|_, k| k.share.strong_count() > 0);
+        // Refuse before reading/decoding a picture that alone would peak over what the load budget leaves.
+        if let Some(limit) = peak {
+            if let Ok(m) = std::fs::metadata(&key.0) {
+                if m.len() > limit {
+                    return Err(format!("{}shared picture {name} is {} bytes", glb::OVER_BUDGET, m.len()));
+                }
+            }
+        }
         let bytes = std::fs::read(&key.0).map_err(|e| format!("glb: shared picture {name}: {e}"))?;
+        if let Some(limit) = peak {
+            let file_bytes = bytes.len() as u64;
+            let need = file_bytes.saturating_add(png::peak_bytes(&bytes, limits.texture_side));
+            if file_bytes > limit || need > limit {
+                return Err(format!("{}shared picture {name} would need {:.1} MB to load", glb::OVER_BUDGET, need as f64 / 1048576.0));
+            }
+        }
         let pic = png::decode(&bytes, limits.texture_side).map_err(|e| format!("glb: shared picture {name}: {e}"))?;
         let t = glb::texture(&pic, kind, limits, self.cap);
+        if let Some(limit) = peak && t.cpu_bytes() > limit {
+            return Err(format!("{}shared picture {name} takes {:.1} MB", glb::OVER_BUDGET, t.cpu_bytes() as f64 / 1048576.0));
+        }
         let share = Arc::new(Share(NEXT.fetch_add(1, Relaxed)));
         all.insert(key, Kept { share: Arc::downgrade(&share), texture: t.clone() });
-        Ok(glb::Texture { share: Some(share), ..t })
+        // `t` and the cache clone share one mips Arc (the cache keeps it alive while any mesh uses the share).
+        Ok((glb::Texture { share: Some(share), ..t }, true))
     }
 }
 
-/// What `meshes` take on the card, each shared picture counted once.
+/// CPU and GPU charges of `meshes` plus extra GPU-only resources (released meshes kept on the card as GpuMesh).
+/// Shared pictures are counted once with the largest occurrence charge, deterministic regardless of iteration order.
+pub(crate) fn account<'a>(
+    meshes: impl Iterator<Item = &'a glb::Mesh>,
+    extra_gpu_shared: impl Iterator<Item = (u64, u64)>,
+    extra_gpu_unshared: u64,
+) -> (u64, u64) {
+    let (mut cpu, mut gpu) = (0u64, 0u64);
+    let mut shared_cpu: HashMap<u64, u64> = HashMap::new();
+    let mut shared_gpu: HashMap<u64, u64> = HashMap::new();
+    for m in meshes {
+        let mut c = m.cpu_bytes();
+        let mut g = m.gpu_bytes();
+        for (i, t) in m.textures.iter().enumerate() {
+            if let Some(share) = &t.share {
+                let (tc, tg) = (t.cpu_bytes(), t.gpu_bytes_at(i));
+                c = c.saturating_sub(tc);
+                g = g.saturating_sub(tg);
+                shared_cpu.entry(share.0).and_modify(|v| *v = (*v).max(tc)).or_insert(tc);
+                shared_gpu.entry(share.0).and_modify(|v| *v = (*v).max(tg)).or_insert(tg);
+            }
+        }
+        cpu = cpu.saturating_add(c);
+        gpu = gpu.saturating_add(g);
+    }
+    for (id, charge) in extra_gpu_shared {
+        shared_gpu.entry(id).and_modify(|v| *v = (*v).max(charge)).or_insert(charge);
+    }
+    gpu = gpu.saturating_add(extra_gpu_unshared);
+    cpu = cpu.saturating_add(shared_cpu.values().copied().sum::<u64>());
+    gpu = gpu.saturating_add(shared_gpu.values().copied().sum::<u64>());
+    (cpu, gpu)
+}
+
+fn charges<'a>(meshes: impl Iterator<Item = &'a glb::Mesh>) -> (u64, u64) {
+    account(meshes, std::iter::empty(), 0)
+}
+
+/// What `meshes` take on CPU in the process (arrays, materials, rigs and mip data), each shared picture once.
+pub(crate) fn cpu_bytes<'a>(meshes: impl Iterator<Item = &'a glb::Mesh>) -> u64 {
+    charges(meshes).0
+}
+
+/// What `meshes` take in the process, each shared picture once: CPU copies plus graphics resources.
 pub(crate) fn bytes<'a>(meshes: impl Iterator<Item = &'a glb::Mesh>) -> u64 {
-    let mut seen = std::collections::HashSet::new();
-    meshes
-        .map(|m| m.gpu_bytes() - m.textures.iter().filter(|t| t.share.as_ref().is_some_and(|s| !seen.insert(s.0))).map(|t| t.bytes() as u64).sum::<u64>())
-        .sum()
+    let (cpu, gpu) = charges(meshes);
+    cpu.saturating_add(gpu)
+}
+
+/// What `meshes` take on the card, each shared picture counted once.
+pub(crate) fn gpu_bytes<'a>(meshes: impl Iterator<Item = &'a glb::Mesh>) -> u64 {
+    charges(meshes).1
 }
 
 /// The shared pictures on the card: number -> (texture, view slot, how many meshes on the card use it).
@@ -152,5 +228,39 @@ pub(crate) fn budget_by_card() -> u64 {
     static MOST: AtomicU64 = AtomicU64::new(256);
     let now = crate::cardmem::figures().map_or(256, |f| budget_for(f.budget >> 20));
     MOST.fetch_max(now, Relaxed).max(now)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_drops_shared_cache_after_last_holder() {
+        let dir = std::env::temp_dir().join(format!("rykers-mapdraw-chunks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tex_dir = dir.join("tex");
+        std::fs::create_dir_all(&tex_dir).unwrap();
+        let name = "0123456789abcdef0123456789abcdef01234567";
+        let png = png::encode(4, 4, &[255u8; 4 * 4 * 4], 0);
+        let path = tex_dir.join(format!("{name}.png"));
+        std::fs::write(&path, &png).unwrap();
+        let from = Pictures::beside(&dir.join("cell.glb"), None);
+        let limits = glb::Limits::default();
+        let (a, fresh) = from.get(name, glb::Use::Colour, &limits, None).unwrap();
+        assert!(fresh);
+        let (b, fresh) = from.get(name, glb::Use::Colour, &limits, None).unwrap();
+        assert!(!fresh);
+        assert!(Arc::ptr_eq(&a.mips, &b.mips));
+        let key = (path, 0, glb::Use::Colour as usize, (limits.compress, limits.data_half, limits.keep_side));
+        let has = || PICTURES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|m| m.contains_key(&key));
+        assert!(has());
+        drop(a);
+        sweep();
+        assert!(has());
+        drop(b);
+        sweep();
+        assert!(!has());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 

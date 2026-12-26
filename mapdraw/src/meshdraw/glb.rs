@@ -106,8 +106,6 @@ pub(crate) enum Layer {
     Light,
     /// Multiplies what is behind it by twice its colour (0.5 = no change).
     Stain,
-    /// Its colour as it is, no light on it (screens, signs).
-    Unlit,
 }
 
 impl Layer {
@@ -194,8 +192,6 @@ pub(crate) struct MaterialExtra {
     /// `emissiveTexture` (sRGB) x `emissiveFactor` (linear RGB; all 0 = no glow).
     pub(crate) emissive: Option<u32>,
     pub(crate) emissive_factor: [f32; 3],
-    /// `KHR_materials_unlit`: the base colour as it is, no lighting.
-    pub(crate) unlit: bool,
     /// `RYKERS_blend`: lerp(layer 1, layer 2, [`Mesh::blend_weights`]) for base colour, normal and roughness.
     pub(crate) blend: Option<BlendLayers>,
     /// `RYKERS_detail`: (texture, uv scale, factor): albedo x lerp(1, 2 x detail, factor), detail read linear.
@@ -219,7 +215,7 @@ pub(crate) struct Motion {
 
 impl Default for MaterialExtra {
     fn default() -> MaterialExtra {
-        MaterialExtra { normal: None, normal_scale: 1.0, rough_metal: None, emissive: None, emissive_factor: [0.0; 3], unlit: false, blend: None, detail: None, shade: None, motion: Motion::default(), layer: Layer::Solid }
+        MaterialExtra { normal: None, normal_scale: 1.0, rough_metal: None, emissive: None, emissive_factor: [0.0; 3], blend: None, detail: None, shade: None, motion: Motion::default(), layer: Layer::Solid }
     }
 }
 
@@ -240,6 +236,21 @@ pub(crate) struct BlendLayers {
 impl Texture {
     pub(crate) fn bytes(&self) -> usize {
         self.mips.iter().map(Vec::len).sum()
+    }
+
+    /// Bytes on the CPU: the `Arc` allocation of the mip table and each level's real reserved capacity.
+    pub(crate) fn cpu_bytes(&self) -> u64 {
+        let table = size_of::<Vec<Vec<u8>>>() + 2 * size_of::<usize>()
+            + self.mips.capacity() * size_of::<Vec<u8>>();
+        let levels: usize = self.mips.iter().map(Vec::capacity).sum();
+        (table + levels) as u64
+    }
+
+    /// Bytes on the card for this texture at `index` in its mesh's list (the driver rounds some allocations to
+    /// [`STEP`]; the first [`UNCOUNTED`] pictures keep the old count).
+    pub(crate) fn gpu_bytes_at(&self, index: usize) -> u64 {
+        let bytes = self.bytes() as u64;
+        bytes + if index >= UNCOUNTED { bytes.next_multiple_of(STEP) - bytes } else { 0 }
     }
 }
 
@@ -264,7 +275,7 @@ pub(crate) struct Mesh {
     pub(crate) darkness: Vec<f32>,
     /// One per submesh when [`Limits::materials`] is on or a part is a blend, else empty.
     pub(crate) materials: Vec<MaterialExtra>,
-    /// A part is see-through, unlit or glows (`crate::meshdraw::pass::over_kind`).
+    /// A part is see-through or glows (`crate::meshdraw::pass::over_kind`).
     pub(crate) over_parts: bool,
     /// A person's skeleton, sequences, skins and body groups (the file has a `RYPL` chunk, [`super::skin`]).
     pub(crate) rig: Option<super::skin::Rig>,
@@ -289,8 +300,35 @@ impl Mesh {
             None => (if !self.has_extra() { 0 } else { self.vertices.len() * EXTRA_STRIDE }, if self.materials.is_empty() { 0 } else { self.submeshes.len() * MATERIAL_RECORD }),
         };
         (self.vertices.len() * size_of::<Vertex>() + self.indices.len() * 4 + extra + records) as u64
-            + self.textures.iter().map(|t| t.bytes() as u64).sum::<u64>()
-            + self.textures.iter().skip(UNCOUNTED).map(|t| (t.bytes() as u64).next_multiple_of(STEP) - t.bytes() as u64).sum::<u64>()
+            + self.textures.iter().enumerate().map(|(i, t)| t.gpu_bytes_at(i)).sum::<u64>()
+    }
+
+    /// CPU bytes of the mesh itself (its arrays, the `Arc<Mesh>` header and every byte of its rig), without mip data.
+    pub(crate) fn buffers_cpu_bytes(&self) -> u64 {
+        let own = size_of::<Self>() + 2 * size_of::<usize>();
+        let arrays = self.vertices.capacity() * size_of::<Vertex>()
+            + self.indices.capacity() * size_of::<u32>()
+            + self.submeshes.capacity() * size_of::<Submesh>()
+            + self.materials.capacity() * size_of::<MaterialExtra>()
+            + self.tangents.capacity() * size_of::<[f32; 4]>()
+            + self.blend_weights.capacity() * size_of::<f32>()
+            + self.shade_uv.capacity() * size_of::<[f32; 2]>()
+            + self.darkness.capacity() * size_of::<f32>();
+        (own + arrays) as u64 + self.rig.as_ref().map_or(0, super::skin::Rig::bytes)
+    }
+
+    /// CPU-resident bytes of this mesh: all its arrays, the rig and the mip buffers its textures point at.
+    /// Shared pictures (`Texture::share`) are charged once by [`super::chunks::bytes`]; an `Arc<Mesh>` clone
+    /// (the GPU side of a rigged person) is the same allocation, not a second copy.
+    pub(crate) fn cpu_bytes(&self) -> u64 {
+        let slots = self.textures.capacity() * size_of::<Texture>();
+        self.buffers_cpu_bytes() + slots as u64 + self.textures.iter().map(Texture::cpu_bytes).sum::<u64>()
+    }
+
+    /// What the budget of the maps counts: every live CPU copy ([`Mesh::cpu_bytes`]) plus the card's copies
+    /// ([`Mesh::gpu_bytes`]). Shared mip Arc and shared pictures are subtracted once in [`super::chunks::bytes`].
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        self.cpu_bytes().saturating_add(self.gpu_bytes())
     }
 
     /// Mesh 0: a 1 m cube centred on its origin, each face its own colour (+X red, -X dark red, +Y green, -Y dark
@@ -346,10 +384,17 @@ impl Mesh {
 
 /// How every refusal for size starts: the loader tells the mod "too big" then, not "broken" ([`too_big`]).
 const BIG: &str = "glb: too big: ";
+/// How a refusal for the shared memory budget starts (the loader tells the mod "no room").
+pub(crate) const OVER_BUDGET: &str = "glb: budget: ";
 
 /// A reason of this reader that is about the file's size: making the same file again doesn't help.
 pub(crate) fn too_big(why: &str) -> bool {
     why.starts_with(BIG)
+}
+
+/// A refusal because decoding/the file would exceed the shared memory budget.
+pub(crate) fn over_budget(why: &str) -> bool {
+    why.starts_with(OVER_BUDGET)
 }
 
 /// Every texture is a piece of the card's memory of its own, and Windows gives those out in steps of this.
@@ -380,6 +425,8 @@ pub(crate) struct Limits {
     /// With [`Limits::materials`]: data textures (normal, roughness, detail) of 64 x 64 and more lose their top
     /// mip (half size, a quarter of the memory). Colour (base, glow) stays whole.
     pub(crate) data_half: bool,
+    /// The most the JSON chunk's tree may take in memory (a small file can hold millions of tiny values).
+    pub(crate) json_bytes: usize,
     /// Pack textures into blocks (BC1/3/4/5) as they are read: 4 to 8 times less graphics memory.
     pub(crate) compress: bool,
     /// Textures larger than this lose top mips until they fit.
@@ -398,6 +445,7 @@ impl Default for Limits {
             texture_bytes: 1 << 30,
             materials: false,
             data_half: false,
+            json_bytes: 64 << 20,
             compress: false,
             keep_side: 4096,
         }
@@ -737,22 +785,33 @@ struct Placed {
 
 /// More skins of parts: (part, skin, node) from the root's `extras.rykers_parts` (version 1), whose `variants` are
 /// `{"<part>": {"<skin>": node}}`. What is not of that form is left out: the part then has its own skin alone.
-fn variant_nodes(doc: &Doc) -> Vec<(u16, u8, usize)> {
-    let mut out = Vec::new();
-    let Some(p) = doc.j.get("extras").and_then(|e| e.get("rykers_parts")) else { return out };
+/// Stops at `max` entries (the remaining node budget) before the list can grow past the limit; `reserve` checks each
+/// growth against the load budget before it allocates.
+fn variant_nodes(
+    doc: &Doc,
+    max: usize,
+    limit: usize,
+    out: &mut Vec<(u16, u8, usize)>,
+    mut reserve: impl FnMut(&mut Vec<(u16, u8, usize)>, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(p) = doc.j.get("extras").and_then(|e| e.get("rykers_parts")) else { return Ok(()) };
     if p.get("version").and_then(Json::num) != Some(1.0) {
-        return out;
+        return Ok(());
     }
-    let Some(Json::Obj(of_part)) = p.get("variants") else { return out };
+    let Some(Json::Obj(of_part)) = p.get("variants") else { return Ok(()) };
     for (part, skins) in of_part {
-        let (Some(part), Json::Obj(skins)) = (parts::part_name(&format!("part:{part}")), skins) else { continue };
+        let (Some(part), Json::Obj(skins)) = (parts::part_number(part), skins) else { continue };
         for (skin, node) in skins {
             if let (Ok(skin @ 1..), Some(node)) = (skin.parse::<u8>(), node.index()) {
+                if out.len() >= max {
+                    return Err(format!("{BIG}more than {limit} nodes"));
+                }
+                reserve(out, 1)?;
                 out.push((part, skin, node));
             }
         }
     }
-    out
+    Ok(())
 }
 
 /// Each texel's xyz (bytes 0..255 for -1..1) scaled back to unit length; a texel at the middle (length under 0.02:
@@ -820,8 +879,89 @@ pub(crate) fn read(bytes: &[u8], limits: &Limits) -> Result<Mesh, String> {
 
 /// [`read`], for a cell of a big map: where its shared pictures are, and the cap on every picture's size.
 pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::chunks::Pictures>) -> Result<Mesh, String> {
+    read_within(bytes, limits, pictures, None)
+}
+
+/// [`read_with`] while checking that the loading peak (file, JSON tree, decoded pictures, mesh and rig) stays
+/// within `budget` bytes left for this load. Refusals use [`OVER_BUDGET`].
+pub(crate) fn read_with_budget(bytes: &[u8], limits: &Limits, pictures: Option<&super::chunks::Pictures>, budget: u64) -> Result<Mesh, String> {
+    read_within(bytes, limits, pictures, Some(budget))
+}
+
+/// Loading peak measured against the budget left for this load; with `budget = None` it only measures.
+struct Load {
+    limit: u64,
+    peak: std::cell::Cell<u64>,
+}
+
+impl Load {
+    fn new(budget: Option<u64>) -> Load {
+        Load { limit: budget.unwrap_or(u64::MAX), peak: std::cell::Cell::new(0) }
+    }
+
+    fn room(&self, used: u64) -> Option<u64> {
+        (self.limit != u64::MAX).then(|| self.limit.saturating_sub(used))
+    }
+
+    fn check(&self, need: u64) -> Result<(), String> {
+        let peak = self.peak.get().max(need);
+        self.peak.set(peak);
+        if need > self.limit {
+            Err(format!("{OVER_BUDGET}loading peak {:.1} MB over the {:.1} MB limit", peak as f64 / 1048576.0, self.limit as f64 / 1048576.0))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `base` is the file bytes plus JSON tree (and any other retained bytes); `out`, mip data and temp are the new
+    /// mesh being built.
+    fn check_parts(&self, base: u64, out: u64, texture_slots: u64, texture_mips: u64, extra: u64) -> Result<(), String> {
+        self.check(base.saturating_add(out).saturating_add(texture_slots).saturating_add(texture_mips).saturating_add(extra))
+    }
+}
+
+/// Peak bytes of a `Vec` growth: the new buffer is allocated while the old one is still live, and the old capacity
+/// is already in the live mesh charge.
+fn grow_peak<T>(v: &Vec<T>, add: usize) -> u64 {
+    let need = v.len().saturating_add(add);
+    if need > v.capacity() {
+        (need.saturating_mul(size_of::<T>())) as u64
+    } else {
+        0
+    }
+}
+
+fn reserve_exact_vec<T>(v: &mut Vec<T>, add: usize) {
+    if v.len().saturating_add(add) > v.capacity() {
+        v.reserve_exact(add);
+    }
+}
+
+/// Reserves room in a temporary traversal Vec under the load budget before it grows: the check covers the old buffer
+/// and the new allocation being live together (`old + new`), then records the actual capacity in `extra`.
+fn temp_reserve<T>(v: &mut Vec<T>, add: usize, extra: &std::cell::Cell<u64>, live: &impl Fn(u64) -> u64, load: &Load) -> Result<(), String> {
+    let need = v.len().saturating_add(add);
+    if need <= v.capacity() {
+        return Ok(());
+    }
+    let elem = size_of::<T>();
+    let old = (v.capacity().saturating_mul(elem)) as u64;
+    let new = (need.saturating_mul(elem)) as u64;
+    load.check(live(extra.get()).saturating_add(new))?;
+    v.reserve_exact(add);
+    let now = (v.capacity().saturating_mul(elem)) as u64;
+    extra.set(extra.get().saturating_add(now.saturating_sub(old)));
+    load.check(live(extra.get()).saturating_add(old))
+}
+
+fn read_within(bytes: &[u8], limits: &Limits, pictures: Option<&super::chunks::Pictures>, budget: Option<u64>) -> Result<Mesh, String> {
+    let file_len = bytes.len() as u64;
     if bytes.len() > limits.file_bytes {
         return Err(format!("{BIG}{} bytes (limit {})", bytes.len(), limits.file_bytes));
+    }
+    let load = Load::new(budget);
+    if file_len > load.limit {
+        return Err(format!("{OVER_BUDGET}file is {:.1} MB, budget left {:.1} MB", file_len as f64 / 1048576.0, load.limit as f64 / 1048576.0));
     }
     if le32(bytes, 0) != Some(GLB_MAGIC) {
         return Err("glb: not a binary glTF (magic)".into());
@@ -853,7 +993,11 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
     while let (Some(len), Some(kind)) = (le32(bytes, at), le32(bytes, at + 4)) {
         let body = bytes.get(at + 8..(at + 8).saturating_add(len as usize));
         if kind == super::skin::CHUNK {
-            rig = Some(super::skin::Rig::read(body.ok_or("glb: the people chunk is cut")?)?);
+            let body = body.ok_or("glb: the people chunk is cut")?;
+            let room = load.room(file_len.saturating_add(rig.as_ref().map_or(0, super::skin::Rig::bytes)));
+            rig = Some(super::skin::Rig::read_within(body, room)?);
+            let used = file_len.saturating_add(rig.as_ref().map_or(0, super::skin::Rig::bytes));
+            load.check(used)?;
         } else if kind == super::skin::FACE_CHUNK {
             face = body;
         } else if body.is_none() {
@@ -861,7 +1005,18 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
         }
         at += 8 + (len as usize).next_multiple_of(4);
     }
-    let doc = Doc { j: json::parse(json_bytes)?, bin };
+    let rig_live = rig.as_ref().map_or(0, super::skin::Rig::bytes);
+    let json_allow = load.limit.saturating_sub(file_len.saturating_add(rig_live));
+    let json_budget = usize::try_from((limits.json_bytes as u64).min(json_allow)).unwrap_or(usize::MAX);
+    let (json_tree, json_used, json_peak) = json::parse_counting(json_bytes, json_budget).map_err(|e| match e.strip_prefix("JSON: too big: ") {
+        Some(_) if (limits.json_bytes as u64) > json_allow => format!("{OVER_BUDGET}JSON tree exceeds the memory budget left"),
+        Some(rest) => format!("{BIG}{rest}"),
+        None => e,
+    })?;
+    load.check(file_len.saturating_add(rig_live).saturating_add(json_peak as u64))?;
+    let base = file_len.saturating_add(json_used as u64);
+    load.check(base.saturating_add(rig_live))?;
+    let doc = Doc { j: json_tree, bin };
     let mut part_vertices: Vec<(u32, u32)> = Vec::new();
     if doc.list("buffers").iter().any(|b| b.get("uri").is_some()) {
         return Err("glb: a buffer with a uri (external files are not read)".into());
@@ -870,9 +1025,25 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
     // Images: decoded once each (once as colour, once as a plain mask), lazily, and only those a used material
     // names.
     let images = doc.list("images");
+    if images.len() > limits.textures {
+        return Err(format!("{BIG}more than {} images", limits.textures));
+    }
+    let decoded_bytes = (images.len() * size_of::<[Option<u32>; USES]>()) as u64;
+    load.check_parts(base, 0, 0, 0, rig_live.saturating_add(decoded_bytes))?;
     let mut decoded: Vec<[Option<u32>; USES]> = vec![[None; USES]; images.len()]; // by [`Use`]
+    let extra_live = std::cell::Cell::new(decoded_bytes.saturating_add(rig_live));
     let mut textures: Vec<Texture> = Vec::new();
     let mut texel_bytes = 0usize;
+    // Bookkeeping for the loading peak while the mesh is being built (shared with the texture closure below).
+    let textures_cpu = std::cell::Cell::new(0u64);
+    let textures_slots = std::cell::Cell::new(0u64);
+    let out_cpu = std::cell::Cell::new(0u64);
+    let live = |extra: u64| {
+        base.saturating_add(out_cpu.get())
+            .saturating_add(textures_slots.get())
+            .saturating_add(textures_cpu.get())
+            .saturating_add(extra)
+    };
     let mut texture_of = |doc: &Doc, tex_index: usize, kind: Use, textures: &mut Vec<Texture>| -> Result<u32, String> {
         let tex = doc.list("textures").get(tex_index).ok_or(format!("glb: no texture {tex_index}"))?;
         let img = tex.get("source").and_then(Json::index).ok_or("glb: texture without source")?;
@@ -893,46 +1064,129 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
         }
         let shared = image.get("extras").and_then(|e| e.get("rykers_tex")).and_then(Json::str);
         if let (Some(name), Some(from)) = (shared, pictures) {
-            let t = from.get(name, kind, limits)?;
-            texel_bytes += t.bytes();
+            let room = load.room(live(extra_live.get()));
+            let (t, fresh) = from.get(name, kind, limits, room)?;
+            texel_bytes = texel_bytes.saturating_add(t.bytes());
             if texel_bytes > limits.texture_bytes {
+                drop(t);
+                super::chunks::sweep();
                 return Err(format!("{BIG}textures decode to more than {} MB", limits.texture_bytes >> 20));
             }
+            if fresh {
+                textures_cpu.set(textures_cpu.get().saturating_add(t.cpu_bytes()));
+            }
+            if textures.len() == textures.capacity() {
+                let old = textures_slots.get();
+                let new = ((textures.len() + 1) * size_of::<Texture>()) as u64;
+                load.check(live(extra_live.get()).saturating_add(new))?;
+                textures.reserve_exact(1);
+                textures_slots.set((textures.capacity() * size_of::<Texture>()) as u64);
+                load.check(live(extra_live.get()).saturating_add(old))?;
+            }
             textures.push(t);
+            load.check(live(extra_live.get()))?;
             let t = (textures.len() - 1) as u32;
             decoded[img][kind as usize] = Some(t);
             return Ok(t);
         }
         let view = image.get("bufferView").and_then(Json::index).ok_or("glb: image without bufferView")?;
         let (png_bytes, _) = doc.view(view)?;
+        if budget.is_some() {
+            let need = png::peak_bytes(png_bytes, limits.texture_side);
+            let live = live(extra_live.get());
+            if let Some(room) = load.room(live)
+                && need > room
+            {
+                return Err(format!("{OVER_BUDGET}image {img} needs {:.1} MB to decode, {:.1} MB left", need as f64 / 1048576.0, room as f64 / 1048576.0));
+            }
+            load.check(live.saturating_add(need))?;
+        }
         let pic = png::decode(png_bytes, limits.texture_side).map_err(|e| format!("glb: image {img}: {e}"))?;
-        // Its RGBA texels and their mips (a third more), counted before the mips are made.
-        let level0 = pic.width as usize * pic.height as usize * 4;
-        let whole = level0 + level0 / 3 + 4;
-        texel_bytes += if limits.compress { whole / 4 } else { whole };
+        // Counted by what the texture actually takes after packing, as the shared pictures are.
+        let t = texture(&pic, kind, limits, pictures.and_then(super::chunks::Pictures::cap));
+        texel_bytes = texel_bytes.saturating_add(t.bytes());
         if texel_bytes > limits.texture_bytes {
             return Err(format!("{BIG}textures decode to more than {} MB", limits.texture_bytes >> 20));
         }
-        textures.push(texture(&pic, kind, limits, pictures.and_then(super::chunks::Pictures::cap)));
+        textures_cpu.set(textures_cpu.get().saturating_add(t.cpu_bytes()));
+        if textures.len() == textures.capacity() {
+            let old = textures_slots.get();
+            let new = ((textures.len() + 1) * size_of::<Texture>()) as u64;
+            load.check(live(extra_live.get()).saturating_add(new))?;
+            textures.reserve_exact(1);
+            textures_slots.set((textures.capacity() * size_of::<Texture>()) as u64);
+            load.check(live(extra_live.get()).saturating_add(old))?;
+        }
+        textures.push(t);
+        load.check(live(extra_live.get()))?;
         let t = (textures.len() - 1) as u32;
         decoded[img][kind as usize] = Some(t);
         Ok(t)
     };
 
     // Nodes: from the scene's roots (or every node no other names as a child), with their parents' transforms.
+    // Every temporary list checks the load budget (including the old+new buffer during growth) before allocating.
+    let node_error = || format!("{BIG}more than {} nodes", limits.nodes_visited);
     let nodes = doc.list("nodes");
-    let roots: Vec<usize> = match doc.j.get("scenes").and_then(|s| s.at(doc.j.get("scene").and_then(Json::index).unwrap_or(0))) {
-        Some(scene) => scene.get("nodes").map_or(&[][..], Json::arr).iter().filter_map(Json::index).collect(),
-        None => {
-            let children: std::collections::HashSet<usize> =
-                nodes.iter().flat_map(|n| n.get("children").map_or(&[][..], Json::arr).iter().filter_map(Json::index)).collect();
-            (0..nodes.len()).filter(|i| !children.contains(i)).collect()
+    let mut roots: Vec<usize> = Vec::new();
+    match doc.j.get("scenes").and_then(|s| s.at(doc.j.get("scene").and_then(Json::index).unwrap_or(0))) {
+        Some(scene) => {
+            for r in scene.get("nodes").map_or(&[][..], Json::arr).iter().filter_map(Json::index) {
+                if roots.len() >= limits.nodes_visited {
+                    return Err(node_error());
+                }
+                temp_reserve(&mut roots, 1, &extra_live, &live, &load)?;
+                roots.push(r);
+            }
         }
-    };
+        None => {
+            let mark_bytes = nodes.len() as u64;
+            load.check(live(extra_live.get()).saturating_add(mark_bytes))?;
+            let mut has_parent = vec![0u8; nodes.len()];
+            let mark_used = (has_parent.capacity() * size_of::<u8>()) as u64;
+            extra_live.set(extra_live.get().saturating_add(mark_used));
+            for n in nodes {
+                for c in n.get("children").map_or(&[][..], Json::arr).iter().filter_map(Json::index) {
+                    if c < nodes.len() {
+                        has_parent[c] = 1;
+                    }
+                }
+            }
+            for i in 0..nodes.len() {
+                if has_parent[i] == 0 {
+                    if roots.len() >= limits.nodes_visited {
+                        return Err(node_error());
+                    }
+                    temp_reserve(&mut roots, 1, &extra_live, &live, &load)?;
+                    roots.push(i);
+                }
+            }
+            drop(has_parent);
+            extra_live.set(extra_live.get().saturating_sub(mark_used));
+        }
+    }
     let mut placed: Vec<Placed> = Vec::new();
     // More skins of the parts first on the stack, so after the scene in the file's order.
-    let mut stack: Vec<(usize, M4, usize, u16, u8)> = variant_nodes(&doc).into_iter().rev().map(|(part, variant, n)| (n, IDENTITY, 0, part, variant)).collect();
-    stack.extend(roots.into_iter().rev().map(|r| (r, IDENTITY, 0, 0, 0)));
+    let mut extra_nodes: Vec<(u16, u8, usize)> = Vec::new();
+    variant_nodes(&doc, limits.nodes_visited.saturating_sub(roots.len()), limits.nodes_visited, &mut extra_nodes, |v, add| {
+        temp_reserve(v, add, &extra_live, &live, &load)
+    })?;
+    if extra_nodes.len().saturating_add(roots.len()) > limits.nodes_visited {
+        return Err(node_error());
+    }
+    let extra_bytes = (extra_nodes.capacity() * size_of::<(u16, u8, usize)>()) as u64;
+    let roots_bytes = (roots.capacity() * size_of::<usize>()) as u64;
+    let mut stack: Vec<(usize, M4, usize, u16, u8)> = Vec::new();
+    temp_reserve(&mut stack, extra_nodes.len().saturating_add(roots.len()), &extra_live, &live, &load)?;
+    for &(part, variant, n) in extra_nodes.iter().rev() {
+        stack.push((n, IDENTITY, 0, part, variant));
+    }
+    for &r in roots.iter().rev() {
+        stack.push((r, IDENTITY, 0, 0, 0));
+    }
+    extra_live.set(extra_live.get().saturating_sub(extra_bytes).saturating_sub(roots_bytes));
+    drop(extra_nodes);
+    drop(roots);
     let mut visited = 0;
     while let Some((n, parent, depth, part, variant)) = stack.pop() {
         visited += 1;
@@ -945,13 +1199,29 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
         let part = if variant == 0 { node.get("name").and_then(Json::str).and_then(parts::part_name).unwrap_or(part) } else { part };
         if let Some(mesh) = node.get("mesh").and_then(Json::index) {
             let shade = node.get("extras").and_then(|e| e.get("rykers_shade")).and_then(Json::num).filter(|s| limits.materials && s.is_finite());
+            temp_reserve(&mut placed, 1, &extra_live, &live, &load)?;
             placed.push(Placed { mesh, m, part, variant, shade: shade.map_or(1.0, |s| s.clamp(0.0, 1.0) as f32) });
         }
-        for c in node.get("children").map_or(&[][..], Json::arr).iter().rev() {
-            stack.push((c.index().ok_or("glb: bad child")?, m, depth + 1, part, variant));
+        // The budget is checked before the children go on the stack: a wide or cyclic node must not make it grow.
+        let children = node.get("children").map_or(&[][..], Json::arr);
+        if !children.is_empty() {
+            if depth >= 256 {
+                return Err("glb: node tree too deep or cyclic".into());
+            }
+            if visited.saturating_add(stack.len()).saturating_add(children.len()) > limits.nodes_visited {
+                return Err(format!("{BIG}more than {} nodes", limits.nodes_visited));
+            }
+            temp_reserve(&mut stack, children.len(), &extra_live, &live, &load)?;
+            for c in children.iter().rev() {
+                stack.push((c.index().ok_or("glb: bad child")?, m, depth + 1, part, variant));
+            }
         }
     }
-
+    let stack_bytes = (stack.capacity() * size_of::<(usize, M4, usize, u16, u8)>()) as u64;
+    drop(stack);
+    extra_live.set(extra_live.get().saturating_sub(stack_bytes));
+    let placed_bytes = (placed.capacity() * size_of::<Placed>()) as u64;
+    load.check(live(extra_live.get()))?;
     let mut out = Mesh {
         vertices: vec![],
         indices: vec![],
@@ -966,6 +1236,10 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
         over_parts: false,
         rig,
     };
+    // The rig is now part of `out` (charged by `out.buffers_cpu_bytes`); the temporary list stays live until the loop ends.
+    extra_live.set(extra_live.get().saturating_sub(rig_live));
+    out_cpu.set(out.buffers_cpu_bytes());
+    load.check_parts(base, out_cpu.get(), 0, 0, extra_live.get())?;
     let (mut any_tangent, mut any_weight, mut any_shade_uv, mut any_darkness) = (false, false, false, false);
     for Placed { mesh: mesh_index, m, part, variant, shade: place_shade } in placed {
         let mesh = doc.list("meshes").get(mesh_index).ok_or(format!("glb: no mesh {mesh_index}"))?;
@@ -979,8 +1253,69 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
             let attrs = prim.get("attributes").ok_or("glb: primitive without attributes")?;
             let room = limits.vertices - out.vertices.len();
             let Some(pos_acc) = attrs.get("POSITION").and_then(Json::index) else { continue };
-            if doc.list("accessors").get(pos_acc).and_then(|a| a.get("count")).and_then(Json::index).is_some_and(|n| n > room) {
+            let pos_count = doc.list("accessors").get(pos_acc).and_then(|a| a.get("count")).and_then(Json::index);
+            if pos_count.is_some_and(|n| n > room) {
                 return Err(format!("{BIG}more than {} vertices", limits.vertices));
+            }
+            // Refuse before reading the primitive's temporary streams or growing any existing array if the whole
+            // primitive (inputs, output growth with old+new buffers, smooth normals, rig skin copies) cannot fit.
+            if let Some(count) = pos_count {
+                let acc_count = |name: &str| {
+                    attrs
+                        .get(name)
+                        .and_then(Json::index)
+                        .and_then(|a| doc.list("accessors").get(a))
+                        .and_then(|x| x.get("count"))
+                        .and_then(Json::index)
+                        .filter(|&n| n <= room)
+                };
+                let room_idx = limits.indices.saturating_sub(out.indices.len());
+                let idx_est = match prim.get("indices").and_then(Json::index) {
+                    Some(a) => doc.list("accessors").get(a).and_then(|x| x.get("count")).and_then(Json::index).filter(|&n| n <= room_idx),
+                    None => Some(count),
+                };
+                let idx_out = idx_est.unwrap_or(0);
+                let mut growth = grow_peak(&out.vertices, count)
+                    .saturating_add(grow_peak(&out.tangents, count))
+                    .saturating_add(grow_peak(&out.shade_uv, count))
+                    .saturating_add(grow_peak(&out.darkness, count))
+                    .saturating_add(grow_peak(&out.blend_weights, count))
+                    .saturating_add(grow_peak(&out.indices, idx_out));
+                if idx_out > 0 {
+                    growth = growth
+                        .saturating_add(grow_peak(&out.submeshes, 1))
+                        .saturating_add(grow_peak(&out.materials, 1))
+                        .saturating_add(grow_peak(&part_vertices, 1));
+                }
+                if let Some(rig) = out.rig.as_ref() {
+                    growth = growth
+                        .saturating_add(grow_peak(&rig.joints, count))
+                        .saturating_add(grow_peak(&rig.weights, count));
+                }
+                let attr_bytes = |name: &str, comps: usize, wanted: bool| -> u64 {
+                    if wanted {
+                        acc_count(name).map_or(0, |n| (n as u64).saturating_mul((comps * 4) as u64))
+                    } else {
+                        0
+                    }
+                };
+                let has_normal = attrs.get("NORMAL").and_then(Json::index).is_some();
+                let weights_wanted = limits.materials || prim.get("material").and_then(Json::index).is_some();
+                let mut temp = (count as u64).saturating_mul(12)
+                    .saturating_add(attr_bytes("NORMAL", 3, true))
+                    .saturating_add(attr_bytes("TEXCOORD_0", 2, true))
+                    .saturating_add(attr_bytes("TANGENT", 4, limits.materials))
+                    .saturating_add(attr_bytes("COLOR_0", 4, weights_wanted))
+                    .saturating_add(attr_bytes("TEXCOORD_1", 2, limits.materials))
+                    .saturating_add(attr_bytes("_SHADE", 1, limits.materials))
+                    .saturating_add((idx_out as u64).saturating_mul(4));
+                if !has_normal {
+                    temp = temp.saturating_add((count as u64).saturating_mul(12));
+                }
+                if out.rig.is_some() {
+                    temp = temp.saturating_add((count as u64).saturating_mul(20));
+                }
+                load.check(live(extra_live.get()).saturating_add(growth).saturating_add(temp))?;
             }
             let pos = doc.floats(pos_acc, 3, room)?;
             let count = pos.len() / 3;
@@ -1038,7 +1373,28 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
                     t.swap(1, 2);
                 }
             }
-            let base = out.vertices.len() as u32;
+            // Grow existing output arrays with exact capacities; their old+new peak was checked before the inputs.
+            if count > 0 {
+                reserve_exact_vec(&mut out.vertices, count);
+                reserve_exact_vec(&mut out.tangents, count);
+                reserve_exact_vec(&mut out.shade_uv, count);
+                reserve_exact_vec(&mut out.darkness, count);
+                reserve_exact_vec(&mut out.blend_weights, count);
+                if let Some(rig) = out.rig.as_mut() {
+                    reserve_exact_vec(&mut rig.joints, count);
+                    reserve_exact_vec(&mut rig.weights, count);
+                }
+            }
+            reserve_exact_vec(&mut out.indices, idx.len());
+            if !idx.is_empty() {
+                reserve_exact_vec(&mut out.submeshes, 1);
+                reserve_exact_vec(&mut out.materials, 1);
+                let old_pv = (part_vertices.capacity() * size_of::<(u32, u32)>()) as u64;
+                reserve_exact_vec(&mut part_vertices, 1);
+                let new_pv = (part_vertices.capacity() * size_of::<(u32, u32)>()) as u64;
+                extra_live.set(extra_live.get().saturating_add(new_pv.saturating_sub(old_pv)));
+            }
+            let vbase = out.vertices.len() as u32;
             let mut bounds = parts::EMPTY;
             for v in 0..count {
                 let p = [f64::from(pos[v * 3]), f64::from(pos[v * 3 + 1]), f64::from(pos[v * 3 + 2])];
@@ -1083,10 +1439,12 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
                 rig.weights.extend(weights);
             }
             if normals.is_none() {
-                smooth_normals(&mut out.vertices[base as usize..], &idx);
+                smooth_normals(&mut out.vertices[vbase as usize..], &idx);
             }
             let first = out.indices.len() as u32;
-            out.indices.extend(idx.iter().map(|i| i + base));
+            out.indices.extend(idx.iter().map(|i| i + vbase));
+            out_cpu.set(out.buffers_cpu_bytes());
+            load.check_parts(base, out_cpu.get(), textures_slots.get(), textures_cpu.get(), extra_live.get())?;
             // The material.
             let mut extra = MaterialExtra::default();
             let mut sub = Submesh {
@@ -1149,15 +1507,12 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
                             (true, _) => Layer::Glass,
                             _ => Layer::Solid,
                         });
-                    if ext.and_then(|e| e.get("KHR_materials_unlit")).is_some() && !sub.layer.over() {
-                        sub.layer = Layer::Unlit;
-                    }
-                    if sub.layer != Layer::Solid && sub.layer != Layer::Unlit {
+                    if sub.layer != Layer::Solid {
                         // A mask only where the file asks for one: these are laid over by their alpha.
                         sub.alpha_cutoff = 0.0;
                     }
                     extra.layer = sub.layer;
-                    extra.unlit = ext.and_then(|e| e.get("KHR_materials_unlit")).is_some();
+                    // KHR_materials_unlit is not supported: only the game's lit G-buffer is written here.
                     if let Some(d) = ext.and_then(|e| e.get("RYKERS_detail"))
                         && let Some(t) = tex(d.get("texture"))
                     {
@@ -1207,35 +1562,68 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
             if sub.count > 0 {
                 out.submeshes.push(sub);
                 out.materials.push(extra);
-                part_vertices.push((base, count as u32));
+                let pv_before = (part_vertices.capacity() * size_of::<(u32, u32)>()) as u64;
+                part_vertices.push((vbase, count as u32));
+                let pv_after = (part_vertices.capacity() * size_of::<(u32, u32)>()) as u64;
+                extra_live.set(extra_live.get().saturating_add(pv_after.saturating_sub(pv_before)));
+                out_cpu.set(out.buffers_cpu_bytes());
+                load.check_parts(base, out_cpu.get(), textures_slots.get(), textures_cpu.get(), extra_live.get())?;
             }
         }
     }
+    // The placed iterator (and its Vec allocation) is gone after the loop.
+    extra_live.set(extra_live.get().saturating_sub(placed_bytes));
+    out_cpu.set(out.buffers_cpu_bytes());
     if out.vertices.is_empty() || out.indices.is_empty() {
         return Err("glb: no triangles".into());
     }
-    if let Some(rig) = out.rig.as_mut() {
-        if rig.prims.len() != out.submeshes.len() {
-            return Err(format!("glb: {} parts, the people chunk has {}", out.submeshes.len(), rig.prims.len()));
+    if let Some(rig) = out.rig.as_ref()
+        && rig.prims.len() != out.submeshes.len()
+    {
+        return Err(format!("glb: {} parts, the people chunk has {}", out.submeshes.len(), rig.prims.len()));
+    }
+    let family_count = out.rig.as_ref().map_or(0, |r| r.materials.len());
+    for fi in 0..family_count {
+        let family = out.rig.as_ref().and_then(|r| r.materials.get(fi)).ok_or("glb: missing skin")?.clone();
+        // A family holds a copy of every submesh; refuse before cloning if all of them cannot fit.
+        let family_est = (out.submeshes.len() * size_of::<Submesh>()) as u64;
+        let fam_growth = out.rig.as_ref().map_or(0, |r| grow_peak(&r.families, family_count - fi));
+        extra_live.set(extra_live.get().saturating_add(family_est));
+        load.check_parts(base, out_cpu.get(), textures_slots.get(), textures_cpu.get(), extra_live.get().saturating_add(fam_growth))?;
+        let mut subs = out.submeshes.clone();
+        for (sub, &mi) in subs.iter_mut().zip(&family) {
+            let mat = doc.list("materials").get(usize::from(mi)).ok_or(format!("glb: no material {mi}"))?;
+            *sub = Submesh { texture: None, base: [1.0; 4], rough: DEFAULT_ROUGH, metal: 0.0, layer: Layer::Solid, ..sub.clone() };
+            plain_material(mat, sub, |t| texture_of(&doc, t, Use::Colour, &mut textures))?;
         }
-        for family in &rig.materials {
-            let mut subs = out.submeshes.clone();
-            for (sub, &mi) in subs.iter_mut().zip(family) {
-                let mat = doc.list("materials").get(usize::from(mi)).ok_or(format!("glb: no material {mi}"))?;
-                *sub = Submesh { texture: None, base: [1.0; 4], rough: DEFAULT_ROUGH, metal: 0.0, layer: Layer::Solid, ..sub.clone() };
-                plain_material(mat, sub, |t| texture_of(&doc, t, Use::Colour, &mut textures))?;
-            }
+        if let Some(rig) = out.rig.as_mut() {
+            reserve_exact_vec(&mut rig.families, family_count - fi);
             rig.families.push(subs);
         }
+        extra_live.set(extra_live.get().saturating_sub(family_est));
+        out_cpu.set(out.buffers_cpu_bytes());
+        load.check_parts(base, out_cpu.get(), textures_slots.get(), textures_cpu.get(), extra_live.get())?;
     }
-    if let (Some(rig), Some(chunk)) = (out.rig.as_mut(), face) {
+    if out.rig.is_some()
+        && let Some(chunk) = face
+    {
         // A face that can't be read is a face that doesn't move, no reason to leave the person out.
-        match super::skin::Face::read(chunk, &part_vertices) {
-            Ok(f) => rig.face = Some(f),
+        let room = load.room(live(extra_live.get()));
+        match super::skin::Face::read_within(chunk, &part_vertices, room) {
+            Ok(f) => {
+                if let Some(rig) = out.rig.as_mut() {
+                    rig.face = Some(f);
+                }
+                out_cpu.set(out.buffers_cpu_bytes());
+                load.check_parts(base, out_cpu.get(), textures_slots.get(), textures_cpu.get(), extra_live.get())?;
+            }
+            Err(e) if over_budget(&e) => return Err(e),
             Err(e) => say!("{e}; it doesn't move"),
         }
     }
+    drop(texture_of);
     out.textures = textures;
+    load.check(live(extra_live.get()))?;
     if !any_tangent {
         out.tangents.clear();
     }
@@ -1248,10 +1636,18 @@ pub(crate) fn read_with(bytes: &[u8], limits: &Limits, pictures: Option<&super::
     if !any_darkness {
         out.darkness.clear();
     }
-    out.over_parts = out.submeshes.iter().zip(&out.materials).any(|(s, m)| s.layer.over() || s.layer == Layer::Unlit || m.emissive_factor.iter().any(|&f| f > 0.0));
+    out.over_parts = out.submeshes.iter().zip(&out.materials).any(|(s, m)| s.layer.over() || m.emissive_factor.iter().any(|&f| f > 0.0));
     // Nothing beyond the base colour anywhere: no records, no tables, as before.
     if !limits.materials && out.materials.iter().all(|x| *x == MaterialExtra::default()) {
         out.materials.clear();
+    }
+    load.check_parts(base, out_cpu.get(), textures_slots.get(), textures_cpu.get(), extra_live.get())?;
+    if budget.is_some() {
+        say!(
+            "mesh load peak {:.1} MB of the {:.1} MB budget left",
+            load.peak.get() as f64 / 1048576.0,
+            load.limit as f64 / 1048576.0
+        );
     }
     Ok(out)
 }
@@ -1307,6 +1703,28 @@ mod tests {
 
     fn limits() -> Limits {
         Limits { materials: true, compress: true, ..Limits::default() }
+    }
+
+    fn glb_of(json: &str, bin: &[u8]) -> Vec<u8> {
+        let mut j = json.as_bytes().to_vec();
+        j.resize(j.len().next_multiple_of(4), b' ');
+        let mut out = Vec::new();
+        for v in [GLB_MAGIC, 2, (28 + j.len() + bin.len()) as u32, j.len() as u32, CHUNK_JSON] {
+            out.extend(v.to_le_bytes());
+        }
+        out.extend(j);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(CHUNK_BIN.to_le_bytes());
+        out.extend(bin);
+        out
+    }
+
+    fn one_triangle(material: &str) -> Vec<u8> {
+        let bin: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0}},\"material\":0}}]}}],\"materials\":[{material}],\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}}],\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}}],\"buffers\":[{{\"byteLength\":36}}]}}"
+        );
+        glb_of(&json, &bin)
     }
 
     /// A file of one triangle a material, `n` materials with a picture of their own each; `rough`: the same picture as
@@ -1379,6 +1797,150 @@ mod tests {
         let (a, b) = (read(&many(1024, 4, false), &limits()).unwrap(), read(&many(1026, 4, false), &limits()).unwrap());
         assert_eq!(a.gpu_bytes(), plain(&a));
         assert_eq!(b.gpu_bytes(), plain(&b) + 2 * (STEP - b.textures[0].bytes() as u64));
+    }
+
+    #[test]
+    fn a_picture_whose_size_is_not_a_multiple_of_4_is_counted_whole() {
+        // 5 x 5 is packed as RGBA8: 100 + 16 + 4 = 120 bytes of mips, not the 34 a quarter of the estimate gives.
+        let one = read(&many(1, 5, false), &limits()).unwrap();
+        assert_eq!(one.textures[0].bytes(), 120);
+        let l = Limits { texture_bytes: 200, ..limits() };
+        let why = read(&many(2, 5, false), &l).unwrap_err();
+        assert!(too_big(&why), "{why}");
+    }
+
+    #[test]
+    fn too_many_images_are_refused_before_their_table() {
+        let l = Limits { textures: 2, ..limits() };
+        let why = read(&many(3, 4, false), &l).unwrap_err();
+        assert!(too_big(&why) && why.contains("more than 2 images"), "{why}");
+    }
+
+    #[test]
+    fn a_json_tree_over_its_budget_is_too_big() {
+        let l = Limits { json_bytes: 100, ..limits() };
+        let why = read(&one_triangle(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}"#), &l).unwrap_err();
+        assert!(too_big(&why) && why.contains("more than 100 bytes"), "{why}");
+    }
+
+    #[test]
+    fn a_wide_or_cyclic_node_tree_is_refused_before_it_grows() {
+        let children = vec!["0"; 100].join(",");
+        let wide = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"children\":[{children}]}}]}}"
+        );
+        let l = Limits { nodes_visited: 10, ..limits() };
+        let why = read(&glb_of(&wide, &[]), &l).unwrap_err();
+        assert!(too_big(&why) && why.contains("more than 10 nodes"), "{why}");
+        let cyclic = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[0]}]}"#;
+        let why = read(&glb_of(cyclic, &[]), &limits()).unwrap_err();
+        assert!(why.contains("too deep or cyclic"), "{why}");
+    }
+
+    #[test]
+    fn a_rig_and_the_cpu_copies_count_in_the_budget() {
+        let mut c = Vec::new();
+        for v in [super::super::skin::CHUNK, 1, 1, 1, 1, 1, 24] {
+            c.extend(v.to_le_bytes());
+        }
+        c.extend((-1i16).to_le_bytes());
+        while c.len() % 4 != 0 {
+            c.push(0);
+        }
+        c.extend([0u8; 48]);
+        c.extend([0u8; 4]);
+        c.extend([0u8; 2]);
+        while c.len() % 4 != 0 {
+            c.push(0);
+        }
+        let base = c.len();
+        c.resize(base + 64, 0);
+        c[base + 40..base + 42].copy_from_slice(&1u16.to_le_bytes());
+        c[base + 44..base + 48].copy_from_slice(&30.0f32.to_le_bytes());
+        c[base + 56..base + 60].copy_from_slice(&24u32.to_le_bytes());
+        c.resize(c.len() + 24, 0);
+        let rig = super::super::skin::Rig::read(&c).unwrap();
+        let rig_bytes = rig.bytes();
+        assert!(rig_bytes > 0);
+        let why = super::super::skin::Rig::read_within(&c, Some(1)).unwrap_err();
+        assert!(over_budget(&why), "{why}");
+        let mut mesh = Mesh::cube();
+        let plain_cpu = mesh.cpu_bytes();
+        let plain = mesh.memory_bytes();
+        assert_eq!(plain, plain_cpu + mesh.gpu_bytes());
+        mesh.rig = Some(rig);
+        let with_cpu = mesh.cpu_bytes();
+        let with_mem = mesh.memory_bytes();
+        assert_eq!(with_cpu, plain_cpu + rig_bytes);
+        assert_eq!(with_mem, mesh.cpu_bytes() + mesh.gpu_bytes());
+        mesh.tangents = vec![[0.0; 4]; 3];
+        assert_eq!(mesh.cpu_bytes(), with_cpu + (mesh.tangents.capacity() * size_of::<[f32; 4]>()) as u64);
+        assert_eq!(mesh.memory_bytes(), mesh.cpu_bytes() + mesh.gpu_bytes());
+    }
+
+    #[test]
+    fn a_load_over_its_budget_is_refused_before_decoding() {
+        let bytes = one_triangle(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}}"#);
+        let why = read_with_budget(&bytes, &limits(), None, bytes.len() as u64 - 1).unwrap_err();
+        assert!(over_budget(&why), "{why}");
+        let why = read_with_budget(&bytes, &limits(), None, bytes.len() as u64 + 16).unwrap_err();
+        assert!(over_budget(&why), "{why}");
+        // Many small JSON keys fit, but a 512x512 PNG does not fit the transient decode/mip estimate.
+        let full = many(1, 512, false);
+        let budget = full.len() as u64 + 200_000;
+        let why = read_with_budget(&full, &limits(), None, budget).unwrap_err();
+        assert!(over_budget(&why) && why.contains("image"), "{why}");
+        assert!(read_with_budget(&full, &limits(), None, 16 << 20).is_ok());
+    }
+
+    #[test]
+    fn variant_nodes_stop_at_the_node_limit_before_filling_the_list() {
+        let variants = r#"{"1":{"1":0,"2":0,"3":0}}"#;
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{}}],\"extras\":{{\"rykers_parts\":{{\"version\":1,\"variants\":{variants}}}}}}}"
+        );
+        let l = Limits { nodes_visited: 2, ..limits() };
+        let why = read(&glb_of(&json, &[]), &l).unwrap_err();
+        assert!(too_big(&why) && why.contains("more than 2 nodes"), "{why}");
+    }
+
+    #[test]
+    fn reallocation_peak_of_existing_arrays_is_checked_before_growing() {
+        let n = 1023usize;
+        let add = 501usize;
+        let total = n + add;
+        let bin: Vec<u8> = (0..total * 3).flat_map(|_| 0.0f32.to_le_bytes()).collect();
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0}}}},{{\"attributes\":{{\"POSITION\":1}}}}]}}],\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":{n},\"type\":\"VEC3\"}},{{\"bufferView\":0,\"byteOffset\":{},\"componentType\":5126,\"count\":{add},\"type\":\"VEC3\"}}],\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{}}}],\"buffers\":[{{\"byteLength\":{}}}]}}",
+            n * 12,
+            total * 12,
+            total * 12
+        );
+        let bytes = glb_of(&json, &bin);
+        // The retained result fits, while the old 1023-capacity arrays and the new 1524-capacity buffers peak above.
+        assert!(read_with_budget(&bytes, &limits(), None, bytes.len() as u64 + 300_000).is_ok());
+        let why = read_with_budget(&bytes, &limits(), None, bytes.len() as u64 + 150_000).unwrap_err();
+        assert!(over_budget(&why), "{why}");
+    }
+
+    #[test]
+    fn node_traversal_lists_are_charged_before_allocation() {
+        let nodes = vec!["0"; 1000].join(",");
+        let json = format!(
+            "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[{nodes}]}}],\"nodes\":[{{}}]}}"
+        );
+        let bytes = glb_of(&json, &[]);
+        // Enough for the file and the JSON tree, not for the 1000-entry roots/stack lists.
+        let budget = bytes.len() as u64 + 1100 * size_of::<Json>() as u64 + 20_000;
+        let why = read_with_budget(&bytes, &limits(), None, budget).unwrap_err();
+        assert!(over_budget(&why), "{why}");
+    }
+
+    #[test]
+    fn an_unlit_extension_does_not_claim_special_rendering() {
+        let m = read(&one_triangle(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]},"extensions":{"KHR_materials_unlit":{}}}"#), &limits()).unwrap();
+        assert_eq!(m.submeshes[0].layer, Layer::Solid);
+        assert_eq!(m.materials[0].layer, Layer::Solid);
     }
 
     /// `RYKERS_TEST_GLB=<file>[;<file>...] cargo test real_files -- --ignored --nocapture`: reads finished maps as the game does.

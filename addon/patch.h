@@ -23,6 +23,7 @@ bool missionsClothes(int i) {  // as keepWatch has it
 }
 void patchLoop() {
     for (int i = 0; i < kLeads; ++i) {
+        if (!guardOpen()) return;
         if (!g_kept[i].patch) continue;
         g_kept[i].patch = false;
         const Ped p = pedOf(i);
@@ -34,20 +35,23 @@ void patchLoop() {
         for (int n = 0; n < kPieces; ++n) if (lost & (1u << n)) keys.push_back(keyFor(kSuits[suit][n].item, kSuits[suit][n].pack, 0));
         if (keys.empty()) continue;
         const std::vector<char> in = load(p, keys, 2.0);
+        if (!guardOpen()) return;
         if (g_faulted) return;
         if (!here(p) || !wornBy(p, &v) || picked().of[i].suit != suit || !(lost &= lostPieces(i, v))) continue;  // it can have taken a while
         for (size_t n = 0; n < keys.size(); ++n) if (in[n] && !has(v, uint32_t(keys[n].lo))) putOn(p, keys[n]);
+        if (!guardOpen()) return;
     }
 }
 void KEROSENE_CALL patchJob(void*) {
+    if (!guardOpen()) return;
     patchLoop();
-    g_busyUntil = 0;
+    if (guardOpen()) g_busyUntil = 0;
 }
 void patchWatch(ULONGLONG now) {
     static ULONGLONG next = 0, rode = 0, hitAt = 0;
     static bool ride = false;
     static float car = -1.f, carStep = 0.f, hit = 0.f;  // the body health of the player's vehicle
-    if (now < next || !g_keepBegun || now < g_busyUntil || g_faulted || !usable()) return;
+    if (now < next || !g_keepBegun || now < g_busyUntil || g_faulted || !guardOpen() || !usable()) return;
     next = now + kPatchLook;
     for (const Lead& L : g_leads) if (!L.pending && (L.want != kStay || L.next != kStay)) return;
     if (DLC::GET_IS_LOADING_SCREEN_ACTIVE() || (!inSand() && !CAM::IS_GAMEPLAY_CAM_RENDERING())) return;  // sandbox has no cutscenes, but a camera of its own

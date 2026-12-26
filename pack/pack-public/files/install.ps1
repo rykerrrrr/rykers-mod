@@ -9,6 +9,7 @@ function Write-Big([string[]]$rows, [string]$words, [string]$colour) {  # big le
 }
 $Worked = '#### #####   #   #  ###  ####  #   # ##### ####  #', ' ##    #     #   # #   # #   # #  #  #     #   # #', ' ##    #     # # # #   # ####  ###   ####  #   # #', ' ##    #     ## ## #   # #  #  #  #  #     #   #', '####   #     #   #  ###  #   # #   # ##### ####  #'
 try {
+    Enter-UpdateLock
     $from = Join-Path $PSScriptRoot 'PUT THESE IN YOUR MODS FOLDER'
     foreach ($f in 'Sandbox.asi', 'SandboxSaves.dll', 'SandboxInput.dll', 'RykersOutfits.asi', 'Rykers\version.txt', 'Rykers\mounter\README.txt') {
         if (-not (Test-Path -LiteralPath (Join-Path $from $f))) { throw "The mod files are missing ($f). Unzip the whole zip first (right-click it, Extract All), then start INSTALL from the unzipped folder." }
@@ -44,4 +45,4 @@ try {
     if ($PSBoundParameters.ContainsKey('Mods')) { Write-Host "   1. Start the game the way you always do.`n      (For addons from the Workshop, drag your vodka.exe onto 2 PLAY first.)" }
     else { Write-Host '   1. Double-click "2 PLAY GTA 6 with Rykers Mod", in the folder this one was in.' }
     Write-Host "   2. Load your story and walk. The mod says on the screen what it does.`n"
-} catch { Write-Host "`n   IT DID NOT WORK. Rykers Mod was not installed. Here is why:`n" -ForegroundColor Red; Write-Host "$($_.Exception.Message)`n" -ForegroundColor Red; exit 1 }
+} catch { Write-Host "`n   IT DID NOT WORK. Rykers Mod was not installed. Here is why:`n" -ForegroundColor Red; Write-Host "$($_.Exception.Message)`n" -ForegroundColor Red; exit 1 } finally { Exit-UpdateLock }

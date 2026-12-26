@@ -12,7 +12,7 @@ void setNeverWanted(bool on) {
     if (on) {
         g_starsBefore = std::max(0, PLAYER::GET_MAX_WANTED_LEVEL());
         PLAYER::SET_MAX_WANTED_LEVEL(0);
-        PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me());
+        PLAYER::CLEAR_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX());
     } else {
         PLAYER::SET_MAX_WANTED_LEVEL(g_starsBefore > 0 ? std::min(g_starsBefore, 5) : 5);
         g_starsBefore = -1;
@@ -20,13 +20,13 @@ void setNeverWanted(bool on) {
 }
 void setStars(int n) {
     if (n) setNeverWanted(false);
-    PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me());
+    PLAYER::CLEAR_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX());
     if (n == 6) {
         PLAYER::SET_MAX_WANTED_LEVEL(6);
         PLAYER::_SET_MAX_WANTED_LEVEL_2(20000);  // the score may go past the sixth star
     } else if (g_sixStars || (n && PLAYER::GET_MAX_WANTED_LEVEL() <= 0)) PLAYER::SET_MAX_WANTED_LEVEL(neverWanted() ? 0 : 5);  // 0: an outbreak holds them off, but you asked for some
     g_sixStars = n == 6;
-    if (n) PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(me(), n);  // it only raises
+    if (n) PLAYER::VI_RAISE_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX(), n);  // it only raises
     char m[60];
     snprintf(m, sizeof m, n ? "Wanted: %d star%s" : "No more stars", n, n == 1 ? "" : "s");
     notify(m);
@@ -88,9 +88,9 @@ int searchHeat() {  // worker fiber: about 4 ms of each frame
 }
 void clearHeat() {  // worker fiber. The stars too: while they last, the search starts again
     if (!usable()) return notify("Removing heat needs game version 1.0.2.1");
-    const int stars = PLAYER::GET_PLAYER_WANTED_LEVEL(me());
+    const int stars = PLAYER::GET_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX());
     if (stars > 0) {
-        PLAYER::CLEAR_PLAYER_WANTED_LEVEL(me());
+        PLAYER::CLEAR_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX());
         WAIT(1500);  // what is left of them turns into heat
     }
     int ended = searchHeat();

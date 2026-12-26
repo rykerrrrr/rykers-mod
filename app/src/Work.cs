@@ -84,7 +84,7 @@ sealed class Work {
         // the same as files\install.ps1 (Get-Outdated): however the older version was put in, by a script or by hand
         foreach (string rel in Looker.Gone) { string at = Path.Combine(mods, rel); if (!k.Mod.ContainsKey(rel) && File.Exists(at) && Looker.Ours(at, known)) yield return new Item { Rel = rel, From = "" }; }
         string mounter = Path.Combine(mods, @"Rykers\mounter");
-        if (Directory.Exists(mounter) && !Files.IsLink(mounter)) foreach (string f in Directory.GetFiles(mounter, "*.py", SearchOption.AllDirectories)) { string rel = f.Substring(mods.TrimEnd('\\').Length + 1); if (!k.Mod.ContainsKey(rel) && !Looker.Python(rel)) yield return new Item { Rel = rel, From = "" }; }
+        if (Directory.Exists(mounter) && !Files.IsLink(mounter) && !Files.PathLink(mods, @"Rykers\mounter")) foreach (string f in Files.All(mounter)) { if (!f.EndsWith(".py", StringComparison.OrdinalIgnoreCase)) continue; string rel = f.Substring(mods.TrimEnd('\\').Length + 1); if (!k.Mod.ContainsKey(rel) && !Looker.Python(rel)) yield return new Item { Rel = rel, From = "" }; }
         foreach (string rel in Looker.StrangeIn(mods, k)) yield return new Item { Rel = rel, From = "" };
     }
     // What is there now under these names and isn't as we made it: edited, damaged, or another mod's. A copy is always kept, and the player is told
@@ -159,12 +159,14 @@ sealed class Work {
     public Offer LookForUpdate() { return new Web(p, edition, job.Cancel.Token).Look(); }  // from what the maker signed only
     public const string NoAddress = "Updates come from the page where you got this download. Get the newest one there, unzip it, and start the app in it.";
     public string Update() {
-        Pack here = Looker.Here().Check(false); bool moved; string at = Looker.FindMods(out moved); Version have = Signed.Installed(at);
-        if (at != null && have == null && !Change.IsCut(p, at)) throw new Stop("Rykers Mod isn't installed yet. Press Install first.");
-        if (p.Site == "") { if (here.Trouble == null && have != null && here.Version > have) return Install(); if (at == null) throw new Stop(5, "I can't find the mods folder. Press Find vodka.exe and show me where it is."); return NoAddress; }
         return Alone("Update", () => {
+            Pack here = Looker.Here().Check(false); bool moved; string at = Looker.FindMods(out moved); Version have = Signed.Installed(at);
+            if (at != null && have == null && !Change.IsCut(p, at)) throw new Stop("Rykers Mod isn't installed yet. Press Install first.");
+            if (p.Site == "") { if (here.Trouble == null && have != null && here.Version > have) return null; if (at == null) throw new Stop(5, "I can't find the mods folder. Press Find vodka.exe and show me where it is."); return NoAddress; }
             Tell("Asking " + new Uri(p.Site).Host + " for a newer version. Nothing about you or this PC is sent."); Offer o = LookForUpdate();
-            if (o == null || have != null && o.Version <= have) { if (here.Trouble == null && have != null && here.Version > have) return null; if (have != null) Rename(); return "You have the newest version (" + have + ")."; }
+            bool localNewer = here.Trouble == null && have != null && here.Version != null && here.Version > have;
+            if (o == null || have != null && o.Version <= have) { if (localNewer) return null; if (have != null) Rename(); return "You have the newest version (" + have + ")."; }
+            if (localNewer && here.Version >= o.Version) return null;  // the download here is as new as or newer than the website's: install it instead of fetching an older one
             if (have == new Version(0, 0, 0)) {  // the note of the version is damaged or was never there. An old update, signed long ago, must not pass for a new one
                 Version high = Signed.Number(memory["version"]); if (here.Trouble == null && (high == null || here.Version > high)) high = here.Version;
                 if (high != null && o.Version <= high) throw new Stop("The website has version " + o.Version + ", and you had " + high + " already, so I leave it. Nothing was changed. Press Fix to put your version right.");
@@ -275,14 +277,14 @@ sealed class Work {
             string main = Path.Combine(mods, "Sandbox.asi"), note = Path.Combine(mods, @"Rykers\version.txt"); bool ours = File.Exists(main) && Looker.Ours(main, known), theirs = File.Exists(main) && !ours; if (theirs) rels.Remove("Sandbox.asi");  // anybody could have a file of that name
             if (ours || s.Have != null) rels.UnionWith(new[] { "SandboxSaves.dll", "SandboxInput.dll", "RykersOutfits.asi", "RykersMapDraw.dll", @"Rykers\version.txt" }.Concat(Looker.Gone).Concat(theirs ? new string[0] : new[] { "Sandbox.asi" }));
             // a program file goes by its name; anything else only if it is, byte for byte, one we put in: what the user made or changed stays
-            var data = p.DataPlaces(); var plan = rels.Where(r => File.Exists(Path.Combine(mods, r)) && ((ours || s.Have != null) && !r.Contains("\\") || r.Equals(@"Rykers\version.txt", StringComparison.OrdinalIgnoreCase) && Signed.Number(File.ReadAllText(note).Trim()) != null || known.Contains(Files.TryHash(Path.Combine(mods, r))))).Where(r => !Files.InSaves(data, Path.GetDirectoryName(Path.Combine(mods, r)))).Select(r => new Item { Rel = r, From = "" }).ToList(); string kept = Kept(plan, mods, known);
+            var data = p.DataPlaces(); var plan = rels.Where(r => !Change.KeepOut(r)).Where(r => File.Exists(Path.Combine(mods, r)) && ((ours || s.Have != null) && !r.Contains("\\") || r.Equals(@"Rykers\version.txt", StringComparison.OrdinalIgnoreCase) && Signed.Number(File.ReadAllText(note).Trim()) != null || known.Contains(Files.TryHash(Path.Combine(mods, r))))).Where(r => !Files.InSaves(data, Path.GetDirectoryName(Path.Combine(mods, r))) && !Files.PathLink(mods, r)).Select(r => new Item { Rel = r, From = "" }).ToList(); string kept = Kept(plan, mods, known);
             Change first = null; foreach (Change c in Change.Before(p, mods)) if (first == null && c.State == "in" && c.What == Change.PutIn) foreach (Change.Line l in c.Lines) if (l.Rel.Equals("Sandbox.asi", StringComparison.OrdinalIgnoreCase) && l.Was != Files.None && !Looker.Ours(Path.Combine(c.Folder, "files", l.Rel), known) && File.Exists(Path.Combine(c.Folder, "files", l.Rel))) first = c;
             if (first != null) kept += " There was another Sandbox.asi before ours. It is kept in Documents, GTA6 mod backups, " + Path.GetFileName(first.Folder) + "."; if (theirs) kept += " The Sandbox.asi that is there now isn't ours, so I left it.";
             if (plan.Count > 0) Will(plan, mods); Saves saves = CopySaves("before taking Rykers Mod out"); job.Say("Taking the mod out..."); int n = Change.Apply(p, plan, mods, Change.TakingOut, Last, null);
             if (ours || s.Have != null) Notes(mods);
             TakeOutStrays(s); kept += Look_(saves);
-            string tools = Path.Combine(mods, @"Rykers\mounter"); string[] below = Directory.Exists(tools) && !Files.IsLink(tools) ? Directory.GetDirectories(tools, "*", SearchOption.AllDirectories).OrderByDescending(d => d.Length).Select(d => d.Substring(mods.TrimEnd('\\').Length + 1)).ToArray() : new string[0];  // the deepest first
-            foreach (string d in below.Concat(new[] { @"Rykers\mounter", @"Rykers\icons", @"Rykers\maplamps", "Rykers", "Suits" })) try { string at = Path.Combine(mods, d); if (Directory.Exists(at) && !Files.IsLink(at) && !Directory.EnumerateFileSystemEntries(at).Any()) Directory.Delete(at); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            string tools = Path.Combine(mods, @"Rykers\mounter"); string[] below = Directory.Exists(tools) && !Files.IsLink(tools) && !Files.PathLink(mods, @"Rykers\mounter") ? Files.Dirs(tools).OrderByDescending(d => d.Length).Select(d => d.Substring(mods.TrimEnd('\\').Length + 1)).ToArray() : new string[0];  // the deepest first
+            foreach (string d in below.Concat(new[] { @"Rykers\mounter", @"Rykers\icons", @"Rykers\maplamps", "Rykers", "Suits" })) try { string at = Path.Combine(mods, d); if (Directory.Exists(at) && !Files.IsLink(at) && !Files.PathLink(mods, d) && !Directory.EnumerateFileSystemEntries(at).Any()) Directory.Delete(at); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             if (s.OtherMods != null && Signed.Installed(s.OtherMods) != null && Looker.Ours(Path.Combine(s.OtherMods, "Sandbox.asi"), known)) kept += " It is still in " + s.Other + ", which I left alone. To take it out there, press Use " + s.Other + ", then Remove.";
             if (n == 0) return "Rykers Mod wasn't installed. Nothing had to be changed." + kept;
             return "Rykers Mod is removed. Your saves are untouched" + (Directory.Exists(Path.Combine(mods, "Rykers")) ? ", and what you made yourself is still in mods\\Rykers." : ".") + kept;

@@ -1,8 +1,10 @@
 # Your saves, and what SandboxSaves.dll does
 
-Short version: **sandbox mode can never write into your story saves.** While you are in sandbox, the game saves and
-loads in a throwaway copy of your save folder. A small DLL, `SandboxSaves.dll`, does the redirecting. This page says
-exactly what it does, so you (and anyone checking the mod for malware) can see why it touches file calls.
+Short version: **by default, sandbox mode can never write into your story saves.** While you are in sandbox, the game
+saves and loads in a throwaway copy of your save folder. The exception is the sandbox option **Autosave: Story Goes
+On** (off every time you enter sandbox): if you turn it on, the game saves for real again, with everything you do in
+sandbox (see below). A small DLL, `SandboxSaves.dll`, does the redirecting. This page says exactly what it does, so
+you (and anyone checking the mod for malware) can see why it touches file calls.
 
 Its whole source is one file: `sandbox/saves.cpp`, plus the small `sandbox/saves.h` it shares with
 `Sandbox.asi`. It is built plainly, with no packer and nothing hidden.
@@ -74,9 +76,9 @@ The DLL looks for it the same way Vodka does. If it never sees the game use that
 
 ## What it never does
 
-- It **never writes, renames or deletes anything in your story's save folder.** Its own file work goes only to
+- `SandboxSaves.dll` **never writes, renames or deletes anything in your story's save folder.** Its own file work goes only to
   `%LOCALAPPDATA%\larp\sandbox` (the throwaway copies, which it may delete) and to `Documents\GTA6 save backups`
-  (which it only adds to, and never deletes).
+  (which it only adds to, and never deletes). (The opt-in **Autosave: Story Goes On** is handled by `Sandbox.asi`, below.)
 - It never sends anything over the network. It reads only your story's save folder, its own copies and backups, and
   writes only those and its own log.
 - It doesn't hook anything in other programs, and it changes no game code.

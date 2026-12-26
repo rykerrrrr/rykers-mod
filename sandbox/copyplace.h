@@ -3,6 +3,7 @@
 #pragma once
 #include <windows.h>
 #include <shlobj.h>
+#include <atomic>
 #include <string>
 namespace copyplace {
 using std::wstring;
@@ -26,9 +27,15 @@ wstring unfinished(const wstring& to) {
     const size_t k = to.find_last_of(L'\\') + 1;
     return to.substr(0, k + 17) + L", not finished";
 }
-bool finish(const wstring& from, const wstring& to) {  // a few times: OneDrive or a virus scanner may be reading in it
-    for (int i = 0; i < 20; ++i, Sleep(250))
+bool finish(const wstring& from, const wstring& to, const std::atomic<bool>* stop = nullptr) {  // a few times: OneDrive or a virus scanner may be reading in it
+    for (int i = 0; i < 20; ++i) {
+        if (stop && stop->load()) return false;  // the add-on is going: no wait left for this name
         if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+        for (int k = 0; k < 5; ++k) {  // 250 ms between tries, in short steps: a stopping add-on ends at once
+            if (stop && stop->load()) return false;
+            Sleep(50);
+        }
+    }
     return false;
 }
 bool roomFor(wstring dir, ULONGLONG bytes) {  // the folder needn't be there yet. Where Windows can't say how much is free, the writing itself will tell

@@ -2,7 +2,7 @@
 BSP version 30 maps), lists its maps in the order they are played, leaves the same map file out when another game has it, and has one map
 made when automount asks. Everything goes by file format, liblist.gam and entity class: no game's name is in here. Game files are only read.
 Used by automount.py (scan, convert, insert) and mapman.py (the catalogue). See GOLDMOUNT.md."""
-import hashlib, json, os, re, struct, sys, time, zlib
+import hashlib, json, os, re, struct, sys, threading, time, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AG = os.path.dirname(HERE)
@@ -546,10 +546,45 @@ def steps(d):
     return out
 
 
+class _Attempt:
+    """One attempt's timer and only that attempt's process: a late callback can't end the next attempt."""
+    def __init__(self, mm):
+        self.mm, self.late, self._child = mm, threading.Event(), None
+        self._timed_out, self._lock = False, threading.Lock()
+
+    @property
+    def child(self):
+        return self._child
+
+    @child.setter
+    def child(self, p):
+        with self._lock:
+            self._child = p
+            late = self._timed_out
+        self.mm.child = p
+        if late:
+            self._kill(p)
+
+    def stop(self):
+        with self._lock:
+            self._timed_out = True
+            self.late.set()
+            p = self._child
+        self._kill(p)
+
+    @staticmethod
+    def _kill(p):
+        if p is not None and p.poll() is None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+
 def convert(S, rec, sha_now, A):
     """One map -> line_fn(chapter key), as automount.convert. Everything is written in a new folder out\\auto\\<src>\\<sha>; nobody reads it before
     its line is in maps.txt, so a run that is stopped leaves only that folder, and the next run takes it away."""
-    import jobrun, shutil, threading
+    import jobrun, shutil
     OUT, src, name, g = A["OUT"], rec["src"], rec["name"], rec["gold"]
     d = tools()
     if not d:
@@ -576,15 +611,10 @@ def convert(S, rec, sha_now, A):
                 raise RuntimeError(A["LOW"])
             if attempt == 2 and not i:   # the first step writes in an empty folder
                 shutil.rmtree(root, ignore_errors=True); os.makedirs(root, exist_ok=True)
-            late = threading.Event()
-
-            def stop():
-                late.set(); p = S.MM.child
-                if p and p.poll() is None:
-                    p.kill()
-            t = threading.Timer(MINUTES * 60, stop); t.daemon = True; t.start()
+            att = _Attempt(S.MM); late = att.late
+            t = threading.Timer(MINUTES * 60, att.stop); t.daemon = True; t.start()
             try:
-                rc, s, peak = jobrun.run([sys.executable, "-I", "-B", script] + [a.format(**say) for a in args.split()], log, MB * attempt, cwd=d)
+                rc, s, peak = jobrun.run([sys.executable, "-I", "-B", script] + [a.format(**say) for a in args.split()], log, MB * attempt, cwd=d, owner=att)
             finally:
                 t.cancel()
             S.MM.check()             # taken back while it ran: that is why it ended

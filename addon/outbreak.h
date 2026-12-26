@@ -269,6 +269,17 @@ void look(const Ped& me, const Vector3& c) {
     addToLook(c);
 }
 
+std::vector<uint64_t> g_modelsAsked;  // model keys this outbreak asked streaming for, each released once
+void askedModel(uint64_t key) {
+    if (std::find(g_modelsAsked.begin(), g_modelsAsked.end(), key) == g_modelsAsked.end()) g_modelsAsked.push_back(key);
+}
+void releaseModel(uint64_t key) {
+    const auto it = std::find(g_modelsAsked.begin(), g_modelsAsked.end(), key);
+    if (it == g_modelsAsked.end()) return;  // never asked: not ours to release
+    g_modelsAsked.erase(it);
+    STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED(key);
+}
+
 #include "warzone.h"
 #include "collapse.h"
 bool leftBehind(const Vehicle& v) { return contains(g_left, v); }
@@ -307,6 +318,8 @@ void becomeZombie(const Ped& p, bool made, bool giant = false) {
 // Down, unhurt, and turning. `by` may be null: somebody who was bitten elsewhere.
 void bite(const Person& who, Zombie* by, ULONGLONG now) {
     const Ped v = who.p;
+    if (!guardOpen()) return;
+    if (contains(g_bitten, v) || contains(g_zombies, v)) return;  // already bitten or one of the dead
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(v, TRUE, TRUE);
     ENTITY::SET_ENTITY_INVINCIBLE(v, TRUE);  // or the fight kills them before they turn
     PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(v, TRUE);
@@ -329,19 +342,23 @@ void order(uint64_t key, const Vector3& where, float heading, bool police, const
     g_orders.push_back(o);
 }
 bool loadModel(uint64_t key, bool car = false) {
-    if (!car && !(vh::invoke<uint64_t>(0x292E82253C0F6216ull, key) & 0xFF)) return false;  // IS_MODEL_A_PED, with the whole key
+    if (!guardOpen()) return false;
+    if (!car && !(STREAMING::IS_MODEL_A_PED(key) & 0xFF)) return false;  // the whole 64-bit key
+    askedModel(key);
     for (int ms = 0; ms < 8000; ms += 50) {
-        vh::invoke<void>(0x9DB903CF05D701C5ull, key, FALSE);                           // REQUEST_MODEL
-        if (vh::invoke<uint64_t>(0x622A2E49ED7C4747ull, key) & 0xFF) return true;    // HAS_MODEL_LOADED
+        if (!guardOpen()) return false;
+        STREAMING::REQUEST_MODEL(key, FALSE);
+        if (STREAMING::HAS_MODEL_LOADED(key) & 0xFF) return true;
         WAIT(50);
-        if (!g_on) return false;
+        if (!guardOpen() || !g_on) return false;
     }
     return false;
 }
 void enlist(const Ped& p);  // panic.h
 const char* airName(int kind) { return kind == 3 ? "airliner" : kind == 2 ? "jet" : "helicopter"; }
 void KEROSENE_CALL makeJob(void*) {
-    while (g_on && !g_orders.empty()) {
+    if (!guardOpen()) return;
+    while (guardOpen() && g_on && !g_orders.empty()) {
         Order o = g_orders.front();
         g_orders.erase(g_orders.begin());
         const uint32_t run = g_run;
@@ -350,6 +367,7 @@ void KEROSENE_CALL makeJob(void*) {
             if (o.role >= 10) makePanic(o, run);
             else makeOther(o, run);
             WAIT(40);
+            if (!guardOpen()) break;
             continue;
         }
         if (o.air) {
@@ -372,6 +390,7 @@ void KEROSENE_CALL makeJob(void*) {
                 VEHICLE::SET_VEHICLE_ENGINE_ON(v, TRUE, TRUE, FALSE);
                 if (o.air == 1) vh::invoke<void>(0x656F4E4D7BF52DB0ull, v, TRUE, TRUE, FALSE);  // its searchlight, if it has one
             }
+            if (!guardOpen()) return;
             if (!up || !g_on || run != g_run || g_held || !g_air) {
                 removeEntity(pilot);
                 removeEntity(v, true);
@@ -379,6 +398,7 @@ void KEROSENE_CALL makeJob(void*) {
                 if (!up) logf("outbreak: no %s: %s", airName(o.air), why);
                 continue;
             }
+            if (!guardOpen()) return;
             takeOff(o, v, pilot, GetTickCount64());
             logf("outbreak: a %s is up (%016llX)", airName(o.air), (unsigned long long)o.key);
             continue;
@@ -393,7 +413,7 @@ void KEROSENE_CALL makeJob(void*) {
             }
             if (!ok && !o.instead.valid() && loadModel(kPlainKey)) { o.key = kPlainKey; ok = true; }
         } else if (ok && !o.police && o.key != kPlainKey && o.key != kGiantKey && g_zombiesOk < 0) g_zombiesOk = 1;
-        if (!g_on || run != g_run) break;
+        if (!g_on || run != g_run || !guardOpen()) break;
         if (!ok) { logf("outbreak: model %016llX didn't load", (unsigned long long)o.key); continue; }
         if (o.instead.valid()) {  // where the bitten one lies by now
             if (!exists(o.instead)) continue;
@@ -408,6 +428,7 @@ void KEROSENE_CALL makeJob(void*) {
             if (!o.police && !o.instead.valid() && o.key != kGiantKey) notify("Outbreak: the game wouldn't make a zombie here. Try somewhere else");
             continue;
         }
+        if (!guardOpen()) return;
         if (!g_on || run != g_run) { removeEntity(p); break; }  // stopped meanwhile
         if (o.instead.valid()) {
             for (size_t i = 0; i < g_bitten.size(); ++i)
@@ -426,8 +447,9 @@ void KEROSENE_CALL makeJob(void*) {
         logf("outbreak: %s made (%016llX); %zu zombies, %zu bitten", o.police ? "officer" : o.instead.valid() ? "one turned: zombie" : "zombie",
              (unsigned long long)o.key, g_zombies.size(), g_bitten.size());
         WAIT(g_orders.size() > 2 ? 20 : 120);
+        if (!guardOpen()) break;
     }
-    g_jobUntil = 0;
+    if (guardOpen()) g_jobUntil = 0;
 }
 void runOrders(ULONGLONG now) {
     if (g_orders.empty() || now < g_jobUntil) return;
@@ -826,7 +848,7 @@ void special(const Vector3& c, ULONGLONG now) {
 }
 
 // ---- Start, stop, every tick ------------------------------------------------------------------------------------------
-int starsNow() { return vh::invoke<int>(0xF6740262543ACD06ull, PLAYER::GET_PLAYER_INDEX()); }  // takes the player's number, not his ped
+int starsNow() { return PLAYER::GET_PLAYER_WANTED_LEVEL(PLAYER::GET_PLAYER_INDEX()); }  // takes the player's number, not his ped
 void holdStars() {  // none for shooting the dead: no new stars while it runs. Ones you already have stay yours to lose.
     if (!g_on || !g_noStars || starsNow() != 0) return;
     const int cap = PLAYER::GET_MAX_WANTED_LEVEL();  // in sandbox looked at anew each time: a race or Never Wanted that ends puts it up again
@@ -893,9 +915,10 @@ void stop(const char* why, bool tell) {
         FIRE::STOP_FIRE_IN_RANGE(at(me), 180.f);
         GRAPHICS::REMOVE_DECALS_IN_RANGE(at(me), 90.f);  // the blood
     }
-    for (uint64_t k : kZombieKeys) vh::invoke<void>(0xD742B065B5269106ull, k);  // the models can go
-    for (uint64_t k : kHeliKeys) vh::invoke<void>(0xD742B065B5269106ull, k);
-    for (uint64_t k : {kJetKey, kPilotKey, kPlainKey, kGiantKey, kLinerKeys[0], kLinerKeys[1]}) vh::invoke<void>(0xD742B065B5269106ull, k);
+    for (uint64_t k : kZombieKeys) releaseModel(k);  // the models can go, each requested one once
+    for (uint64_t k : kHeliKeys) releaseModel(k);
+    for (uint64_t k : {kJetKey, kPilotKey, kPlainKey, kGiantKey, kLinerKeys[0], kLinerKeys[1]}) releaseModel(k);
+    while (!g_modelsAsked.empty()) releaseModel(g_modelsAsked.front());
     freeStars();
     logf("outbreak: stopped (%s) after %.0f s: %d zombies taken away, %d turned, %d killed, %zu fires, %zu cars, %zu people calmed", why, g_seconds, gone,
          g_turned, g_killed, g_fires.size(), g_burnt.size(), g_changed.size());
@@ -952,8 +975,8 @@ void watchLoad(ULONGLONG now, bool gap) {
 }
 size_t mostNow() { return g_small ? 10 : most() + 6; }
 const char* begin(bool few, int kind, const Vector3* where, float heading) {  // null: one is coming
+    if (!guardOpen() || !usable()) return "Outbreak: this game version isn't supported";
     const Ped me = PLAYER::PLAYER_PED_ID();
-    if (!usable()) return "Outbreak: this game version isn't supported";
     if (!exists(me) || down(me) || !CAM::IS_GAMEPLAY_CAM_RENDERING()) return "Outbreak: not now";
     if (g_on && g_small && !few) {  // from a few zombies to the whole thing
         g_small = false;
@@ -994,6 +1017,7 @@ const char* begin(bool few, int kind, const Vector3* where, float heading) {  //
 void press() { if (const char* const why = begin(false, rnd(kZombieKinds), nullptr, 0)) notify(why); }
 int listDead(uint64_t* out, int most) {  // for the sandbox; -1: nothing is going on
     if (!g_on) return -1;
+    if (!guardOpen() || !usable() || most < 0 || most > 4096) return -1;
     int n = 0;
     for (const Zombie& z : g_zombies) {
         if (!exists(z.p)) continue;
@@ -1218,17 +1242,20 @@ void tick(ULONGLONG now, double dt) {
         for (const Person& q : g_people) {
             const float d = dist(q.at, c);
             if (q.ally || q.riding || q.cop || d < 14.f || d > 75.f || !exists(q.p)) continue;
+            if (contains(g_bitten, q.p) || contains(g_zombies, q.p) || contains(g_changed, q.p) || onPatrol(q.p) || isRunner(q.p)) continue;
             if (!pick || (ENTITY::IS_ENTITY_ON_SCREEN(pick->p) && !ENTITY::IS_ENTITY_ON_SCREEN(q.p))) pick = &q;
         }
         if (pick) bite(*pick, nullptr, now);
     }
 }
-void KEROSENE_CALL pickSpawn(void*) { press(); }
+void KEROSENE_CALL pickSpawn(void*) { if (!guardOpen()) return; press(); }
 void KEROSENE_CALL pickStop(void*) {
+    if (!guardOpen()) return;
     if (g_on) stop("menu", true);
     else notify("Outbreak: nothing to stop");
 }
 void KEROSENE_CALL skipAhead(void*) {  // to the next stage, for those who can't wait
+    if (!guardOpen()) return;
     if (!g_on || g_small) return notify("Outbreak: start one first, in the sandbox's spawn menu: People, Zombies");
     if (g_stage < kLast) {
         g_seconds = std::max(g_seconds, double(kStages[g_stage + 1].at));
@@ -1238,19 +1265,23 @@ void KEROSENE_CALL skipAhead(void*) {  // to the next stage, for those who can't
     g_hours = 24;  // the power goes for good
 }
 void KEROSENE_CALL setExtra(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_extra = on != 0;
     if (!on) clearMoving();
 }
 void KEROSENE_CALL setGroups(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_groups = on != 0;
     if (!on) clearSquads();
 }
 void KEROSENE_CALL setBlackouts(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_blackouts = on != 0;
     if (!on) restorePower();
     g_powerGone = false;
 }
 void KEROSENE_CALL setSmoke(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_smoke = on != 0;
     if (on) return;
     for (Fx& f : g_fx) endFx(f);
@@ -1259,25 +1290,29 @@ void KEROSENE_CALL setSmoke(void*, int32_t on) {
     clearHaze();
 }
 void KEROSENE_CALL setMap(void*, int32_t i) {
+    if (!guardOpen()) return;
     if (i < 0 || i > 3) return;
     g_map = i;
     clearMap();
 }
-void KEROSENE_CALL setPace(void*, int32_t i) { if (i >= 0 && i < 4) g_pace = i; }
-void KEROSENE_CALL setMost(void*, int32_t i) { if (i >= 0 && i < 3) g_most = i; }
-void KEROSENE_CALL setYou(void*, int32_t i) { if (i >= 0 && i < 3) g_you = i; }
+void KEROSENE_CALL setPace(void*, int32_t i) { if (!guardOpen()) return; if (i >= 0 && i < 4) g_pace = i; }
+void KEROSENE_CALL setMost(void*, int32_t i) { if (!guardOpen()) return; if (i >= 0 && i < 3) g_most = i; }
+void KEROSENE_CALL setYou(void*, int32_t i) { if (!guardOpen()) return; if (i >= 0 && i < 3) g_you = i; }
 void KEROSENE_CALL setAir(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_air = on != 0;
     if (!g_air) clearAir();
 }
-void KEROSENE_CALL setBombs(void*, int32_t on) { g_bombs = on != 0; }
+void KEROSENE_CALL setBombs(void*, int32_t on) { if (!guardOpen()) return; g_bombs = on != 0; }
 void KEROSENE_CALL setKarma(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_keepKarma = on != 0;
     if (!on) letGoKarma();
     else if (g_on && !g_karmaOn) noteKarma();
 }
-void KEROSENE_CALL setSwap(void*, int32_t on) { g_swap = on != 0; }
+void KEROSENE_CALL setSwap(void*, int32_t on) { if (!guardOpen()) return; g_swap = on != 0; }
 void KEROSENE_CALL setStars(void*, int32_t on) {
+    if (!guardOpen()) return;
     g_noStars = on != 0;
     if (!g_noStars) freeStars();
 }

@@ -7,7 +7,7 @@
 #include "guardcore.h"  // vguard: the version guard. The online guard with the door is sandbox\guard.h; both must say open
 namespace vguard {
 constexpr uint64_t kOnline = 0xBD224F14ACBC17C1ull;  // IS_PLAYER_ONLINE: named from code layout, not checked in the game
-constexpr bool kEnforce = false;                     // v1: the online answer and an unclear import check are only logged (GUARD-V1.md 2.2)
+constexpr bool kEnforce = true;                      // fail-closed: an unclear or open network, an online answer or no answer switches off (GUARD-V1.md 2.2)
 constexpr ULONGLONG kPollMs = 5000, kNetMs = 60000, kNoticeMs = 20000;
 enum Why { NONE, OTHER_BUILD, NOT_VODKA, LARPCITY, VODKA_UNKNOWN, VODKA_OLD, NET_OPEN, ONLINE, CANT_ASK, EARLIER, WHYS };
 const char* const kWhy[WHYS] = {"on", "this game isn't version 1.0.2.1", "the game isn't run by Vodka", "the Old LarpCity runner isn't supported in this build",
@@ -123,8 +123,11 @@ const char* described(Why why) {
     return b[why];
 }
 void KEROSENE_CALL offRow(void*, char* out, uint32_t n) { snprintf(out, n, "%s", kShort[g_why]); }
+#ifndef RYKERS_GUARD_ALIVE
+#define RYKERS_GUARD_ALIVE() true  // the addon defines this as its g_runs; Sandbox has no shutdown state
+#endif
 void KEROSENE_CALL noticeTick(void*, double) {  // off from the start: the game may still be loading, so the notice waits; no natives
-    if (!g_noticeAt || GetTickCount64() < g_noticeAt) return;
+    if (!RYKERS_GUARD_ALIVE() || !g_noticeAt || GetTickCount64() < g_noticeAt) return;
     g_noticeAt = 0;
     if (!saidAlready()) g_kero->notify(g_kero->context, kNotice);
 }

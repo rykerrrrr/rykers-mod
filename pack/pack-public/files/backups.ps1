@@ -7,10 +7,11 @@ function Read-OurBackup([string]$folder) {  # @{ folder; why; files = rel -> has
     if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return 'there is no such folder' }
     $item = Get-Item -LiteralPath $folder -Force; $folder = $item.FullName.TrimEnd('\')
     if ((Split-Path -Parent $folder) -ne $root) { return "it isn't right in $root" }
-    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 'it is a link to somewhere else' }
+    if (Test-IsLink $folder) { return 'it is a link to somewhere else' }
+    if ($item.Name -and (Test-HalfName $item.Name)) { return 'it is not finished' }
     $note = Join-Path $folder 'rykers-backup.txt'
     if (-not (Test-Path -LiteralPath $note -PathType Leaf)) { return 'it has no rykers-backup.txt, so Rykers Mod did not make it' }
-    $l = [IO.File]::ReadAllLines($note)
+    try { $l = [IO.File]::ReadAllLines($note) } catch { return 'its rykers-backup.txt cannot be read' }
     if ($l.Count -lt 3 -or $l[0] -ne 'rykers-backup=1' -or $l[1] -notmatch '^why=(.*)$') { return 'its rykers-backup.txt is not ours' }
     $b = @{ folder = $folder; why = $Matches[1]; files = @{}; from = @{} }
     foreach ($x in $l[2..($l.Count - 1)]) {
@@ -18,12 +19,12 @@ function Read-OurBackup([string]$folder) {  # @{ folder; why; files = rel -> has
         if ($x -notmatch '^([0-9A-F]{64})\|((?:other place \d+\\)?[0-9A-Za-z_.~ -]+\\saves\\[^:*?"<>|]+)$' -or $Matches[2] -match '(^|\\)\.\.(\\|$)') { return 'its rykers-backup.txt has a line that is not ours' }
         $b.files[$Matches[2]] = $Matches[1]
     }
-    $now = Get-Tale $folder; $now.Remove('rykers-backup.txt')
+    $now = Get-Tale $folder; $now.Remove('rykers-backup.txt'); $now.Remove($HalfNote)
     if (-not (Test-SameTale $now $b.files)) { return 'its files are not what rykers-backup.txt says (changed, missing or added since)' }
     $b
 }
 function Get-OurBackups([string]$why) {  # the newest first
-    @(Get-ChildItem -LiteralPath (Get-BackupRoot) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d\d-\d\d \d{6} ' } | Sort-Object Name -Descending |
+    @(Get-ChildItem -LiteralPath (Get-BackupRoot) -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}-\d\d-\d\d \d{6} ' -and -not (Test-HalfName $_.Name) } | Sort-Object Name -Descending |
         ForEach-Object { Read-OurBackup $_.FullName } | Where-Object { $_ -is [hashtable] -and (-not $why -or $_.why -eq $why) })
 }
 # Puts the saves in $folder back. Returns how many files. Stops, with everything as it was, when anything isn't right.
@@ -39,11 +40,11 @@ function Restore-Saves([string]$folder) {
         if (-not @(Get-DataFolders | Where-Object { (Join-Path $_ "$id\saves") -eq $where[$rel] })) { throw "The saves in this backup are from $($where[$rel]), and Vodka doesn't look there now. If you want them, copy them back by hand as SAVES.md says. Nothing was changed." }
     }
     $null = Copy-Saves 'before putting saves back'  # what is there now, copied and checked first: putting back can be undone with this one
-    $stamp = Get-Stamp; $done = @(); $n = 0
+    $done = @(); $n = 0
     try {
         foreach ($rel in $rels) {
             $saves = $where[$rel]; $data = Split-Path -Parent $saves
-            $s = @{ saves = $saves; new = "$saves$New"; old = Join-Path $data "saves old $stamp"; moved = $false; swapped = $false }
+            $s = @{ saves = $saves; new = "$saves$New"; old = Join-Path $data "saves old $(Get-Stamp $data)"; moved = $false; swapped = $false }
             $want = @{}; foreach ($k in $b.files.Keys) { if ($k.StartsWith("$rel\")) { $want[$k.Substring($rel.Length + 1)] = $b.files[$k] } }
             if (Test-Path -LiteralPath $s.new) { throw "$($s.new) is left from another time. Move it away, then try again." }
             if (Test-Path -LiteralPath $s.old) { throw "$($s.old) is there already. Wait a second and try again." }

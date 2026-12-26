@@ -22,6 +22,7 @@
 #include <windows.h>
 #include <cmath>
 #include <functional>
+#include <new>
 #include <stdint.h>
 #include <string.h>
 #include <algorithm>
@@ -288,59 +289,83 @@ inline bool atHome(uint32_t ip) {  // an address that says nothing to the world 
     return (h >> 24) == 10 || (h >> 20) == 0xAC1 || (h >> 16) == 0xC0A8 || (h >> 22) == 0x191 || (h >> 24) == 127;
 }
 class Lookup {  // the address behind a name, without waiting for it: Windows asks, we look in now and then
+    struct Request {  // on the heap: if a cancelled lookup never settles, Windows keeps writing into it after this object is gone
+        OVERLAPPED over{};
+        HANDLE cancel = nullptr;
+        ADDRINFOEXW* found = nullptr;
+    };
 public:
     ~Lookup() { stop(); }
     void ask(const std::string& name) {
         stop();
-        if (!kCoop) return;  // edition.h
+        if (stuck_ || !kCoop) return;  // edition.h
+        result_ = 0;
+        waiting_ = false;
         WSADATA w;
         if (!wsa_ && WSAStartup(MAKEWORD(2, 2), &w)) return;
         wsa_ = true;
         std::wstring n(name.begin(), name.end());
         ADDRINFOEXW hints{};
         hints.ai_family = AF_INET;
-        over_ = OVERLAPPED{};
-        over_.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        found_ = nullptr;
-        const int r = GetAddrInfoExW(n.c_str(), nullptr, NS_DNS, nullptr, &hints, &found_, nullptr, &over_, nullptr, &cancel_);
+        req_ = new (std::nothrow) Request();
+        if (!req_) { WSACleanup(); wsa_ = false; return; }
+        req_->over.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!req_->over.hEvent) {  // no event: no lookup to wait for, just as if the name led nowhere
+            delete req_;
+            req_ = nullptr;
+            WSACleanup();
+            wsa_ = false;
+            return;
+        }
+        const int r = GetAddrInfoExW(n.c_str(), nullptr, NS_DNS, nullptr, &hints, &req_->found, nullptr, &req_->over, nullptr, &req_->cancel);
         waiting_ = r == WSA_IO_PENDING;
-        result_ = waiting_ ? 0 : take(r);
+        result_ = waiting_ ? 0 : take(r, &req_->found);
     }
     bool ready(uint32_t* ip) {  // true: it is settled, *ip 0 when there is none
+        if (stuck_) return false;
         if (waiting_) {
-            if (WaitForSingleObject(over_.hEvent, 0) != WAIT_OBJECT_0) return false;
+            if (WaitForSingleObject(req_->over.hEvent, 0) != WAIT_OBJECT_0) return false;
             waiting_ = false;
-            result_ = take(GetAddrInfoExOverlappedResult(&over_));
+            result_ = take(GetAddrInfoExOverlappedResult(&req_->over), &req_->found);
         }
         *ip = result_;
         return true;
     }
     void stop() {
-        if (waiting_) {
-            GetAddrInfoExCancel(&cancel_);
-            WaitForSingleObject(over_.hEvent, 3000);
-            waiting_ = false;
-            take(GetAddrInfoExOverlappedResult(&over_));
+        if (stuck_) return;
+        if (req_) {
+            if (waiting_) {
+                GetAddrInfoExCancel(&req_->cancel);
+                if (WaitForSingleObject(req_->over.hEvent, kSettleWait) != WAIT_OBJECT_0) {
+                    stuck_ = true;  // still pending: never free or reuse what Windows is writing into
+                    req_ = nullptr;  // and keep the request, its event and the Winsock start alive for Windows
+                    wsa_ = false;
+                    waiting_ = false;
+                    return;
+                }
+                waiting_ = false;
+                take(GetAddrInfoExOverlappedResult(&req_->over), &req_->found);
+            }
+            if (req_->over.hEvent) CloseHandle(req_->over.hEvent);
+            delete req_;
+            req_ = nullptr;
         }
-        if (over_.hEvent) CloseHandle(over_.hEvent);
-        over_ = OVERLAPPED{};
         if (wsa_) WSACleanup();
         wsa_ = false;
+        result_ = 0;
     }
 
 private:
-    uint32_t take(int r) {
+    static constexpr DWORD kSettleWait = 3000;  // ms: a cancelled lookup gets this long to let go of its request
+    uint32_t take(int r, ADDRINFOEXW** found) {
         uint32_t ip = 0;
-        if (!r) for (ADDRINFOEXW* a = found_; a && !ip; a = a->ai_next) if (a->ai_family == AF_INET) ip = reinterpret_cast<sockaddr_in*>(a->ai_addr)->sin_addr.s_addr;
-        if (found_) FreeAddrInfoExW(found_);
-        found_ = nullptr;
+        if (!r && found && *found) for (ADDRINFOEXW* a = *found; a && !ip; a = a->ai_next) if (a->ai_family == AF_INET) ip = reinterpret_cast<sockaddr_in*>(a->ai_addr)->sin_addr.s_addr;
+        if (found && *found) FreeAddrInfoExW(*found), *found = nullptr;
         return ip;
     }
-    OVERLAPPED over_{};
-    HANDLE cancel_ = nullptr;
-    ADDRINFOEXW* found_ = nullptr;
+    Request* req_ = nullptr;
     uint32_t result_ = 0;
-    bool waiting_ = false, wsa_ = false;
+    bool waiting_ = false, wsa_ = false, stuck_ = false;
 };
 
 }  // namespace net

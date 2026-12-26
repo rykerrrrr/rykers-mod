@@ -130,6 +130,59 @@ pub(crate) fn decode(bytes: &[u8], max_side: u32) -> Result<Image, String> {
     Ok(Image { width: w, height: h, rgba })
 }
 
+/// Worst-case transient bytes a `decode` + `texture()` of `bytes` can allocate, without allocating the image:
+/// compressed IDAT copy, inflate/filter scratch, the RGBA image and its full mip chain while packing.
+/// For malformed headers it returns a safe worst case (up to double the input/file for the IDAT copy), never `None`.
+pub(crate) fn peak_bytes(bytes: &[u8], max_side: u32) -> u64 {
+    let fallback = (bytes.len() as u64).saturating_mul(2).saturating_add(1024);
+    if !bytes.starts_with(&SIGNATURE) {
+        return fallback;
+    }
+    let (mut at, mut idat) = (8usize, 0u64);
+    let mut header = None;
+    while let Some(len) = be32(bytes, at) {
+        let len = len as usize;
+        let (Some(kind), Some(end)) = (bytes.get(at + 4..at + 8), at.checked_add(8).and_then(|v| v.checked_add(len))) else { break };
+        let Some(data) = bytes.get(at + 8..end) else { break };
+        at = at.checked_add(12).and_then(|v| v.checked_add(len)).unwrap_or(bytes.len());
+        match kind {
+            b"IHDR" => {
+                if len != 13 {
+                    return fallback;
+                }
+                let (Some(w), Some(h)) = (be32(data, 0), be32(data, 4)) else { return fallback };
+                let (depth, color) = (data[8], data[9]);
+                let channels: u64 = match color {
+                    0 | 3 => 1,
+                    2 => 3,
+                    4 => 2,
+                    6 => 4,
+                    _ => return fallback,
+                };
+                if depth != 8 || w == 0 || h == 0 || w > max_side || h > max_side {
+                    return fallback;
+                }
+                header = Some((u64::from(w), u64::from(h), channels, color));
+            }
+            b"IDAT" => idat = idat.saturating_add(len as u64),
+            b"IEND" => break,
+            _ => {}
+        }
+    }
+    let Some((w, h, channels, color)) = header else { return fallback };
+    let Some(stride) = w.checked_mul(channels) else { return fallback };
+    let Some(raw) = stride.checked_add(1).and_then(|v| v.checked_mul(h)) else { return fallback };
+    let Some(pixels) = stride.checked_mul(h) else { return fallback };
+    let Some(rgba) = w.checked_mul(h).and_then(|v| v.checked_mul(4)) else { return fallback };
+    // `idat` grows by doubling; `raw` and `pixels` live while the RGBA copy is made (colour type 6 reuses pixels).
+    let idat_cap = idat.saturating_mul(2).saturating_add(1024);
+    let rgba_copy = if color == 6 { 0 } else { rgba };
+    let decode = idat_cap.saturating_add(raw).saturating_add(pixels).saturating_add(rgba_copy);
+    // `pic.rgba` + full mip chain (~4/3) + one packed level's replacement while the old level is still live.
+    let texture = rgba.saturating_mul(4).saturating_add(4096);
+    decode.max(texture).max(fallback)
+}
+
 /// Undoes PNG's per-row filters (bytes per pixel = `channels`, 8-bit).
 fn unfilter(raw: &[u8], stride: usize, rows: usize, bpp: usize) -> Result<Vec<u8>, String> {
     let mut out = vec![0u8; stride * rows];
@@ -166,6 +219,21 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
         b
     } else {
         c
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peak_has_safe_fallback_for_malformed_png() {
+        let bad = b"not a png at all";
+        assert_eq!(peak_bytes(bad, 4096), bad.len() as u64 * 2 + 1024);
+        let png = encode(4, 4, &[255u8; 4 * 4 * 4], 0);
+        let cut = &png[..png.len() - 6];
+        assert!(peak_bytes(cut, 4096) >= cut.len() as u64 * 2 + 1024);
+        assert!(peak_bytes(&png, 4096) >= 4 * 4 * 4 * 4);
     }
 }
 

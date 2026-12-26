@@ -26,6 +26,7 @@ using mcore::v3;
 constexpr float kFarClosed = 8, kFarUnseen = 30, kSight = 62;  // metres; the socket itself is drawn to 60
 constexpr uint64_t kEnough = 3000000;  // rays for one light, once it has a place that nobody on foot can see
 constexpr size_t kMostDrawn = 3000000;  // triangles
+constexpr size_t kMostAccessor = 64u << 20;  // bytes one accessor may ask for
 const V kLo = v3(-.08f, -.08f, -.17f), kHi = v3(.08f, .08f, .01f);  // the socket with its bulb, round its own middle
 constexpr float kMore = .05f;  // and so much more all round, as the eyes are only a sample
 enum Kind { NOT_YET, CLOSED, UNSEEN, NONE };
@@ -206,6 +207,10 @@ inline const char* drawn(FILE* file, mcore::Floor* to, const std::atomic<bool>* 
     uint32_t bin[2];
     if (fread(&text[0], 1, text.size(), file) != text.size() || fread(bin, 4, 2, file) != 2) return "its .glb is cut short";
     const long long start = 20ll + head[3] + 8;
+    _fseeki64(file, 0, SEEK_END);
+    const long long fileEnd = _ftelli64(file);
+    if (bin[1] != 0x004E4942 || start > fileEnd || (long long)bin[0] > fileEnd - start) return "its .glb is cut short";
+    const long long binEnd = start + (long long)bin[0];
     mjson::Value j;
     while (!text.empty() && (text.back() == ' ' || !text.back())) text.pop_back();
     if (!mjson::parse(text, &j)) return "its .glb isn't good JSON";
@@ -219,8 +224,21 @@ inline const char* drawn(FILE* file, mcore::Floor* to, const std::atomic<bool>* 
         if (a.i("componentType") != type || v < 0 || size_t(v) >= views.size() || count <= 0 || count > 20000000) return false;
         const int stride = views[size_t(v)].i("byteStride", size * parts);
         if (stride != size * parts || views[size_t(v)].i("buffer") != 0) return false;
-        *n = size_t(count), d->resize(*n * size_t(size * parts));
-        return _fseeki64(file, start + (long long)views[size_t(v)].i("byteOffset") + a.i("byteOffset"), SEEK_SET) == 0 && fread(d->data(), 1, d->size(), file) == d->size();
+        const auto off = [](const mjson::Value& x, const char* k) -> long long {
+            const mjson::Value* p = x.get(k);
+            if (!p) return 0;
+            if (!p->is(mjson::NUM) || p->num < 0 || p->num > 2000000000.0 || p->num != double(long long(p->num))) return -1;
+            return (long long)p->num;
+        };
+        const long long vo = off(views[size_t(v)], "byteOffset"), vl = off(views[size_t(v)], "byteLength"), ao = off(a, "byteOffset");
+        if (vo < 0 || vl < 0 || ao < 0) return false;
+        const size_t elem = size_t(size * parts);
+        if (elem && size_t(count) > kMostAccessor / elem) return false;
+        const size_t bytes = size_t(count) * elem;
+        if (vo > binEnd - start || vl > binEnd - start - vo || ao > vl || (long long)bytes > vl - ao || (long long)bytes > binEnd - start - vo - ao) return false;
+        *n = size_t(count);
+        d->resize(bytes);
+        return _fseeki64(file, start + vo + ao, SEEK_SET) == 0 && fread(d->data(), 1, d->size(), file) == d->size();
     };
     struct M { float r[3][3], t[3]; };
     const auto by = [](const M& a, const M& b) {

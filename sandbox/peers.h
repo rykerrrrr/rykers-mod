@@ -243,8 +243,9 @@ void seeMyself(ULONGLONG t, bool loading) {
     int body = 0;
     const int n = look ? look(p.a, p.b, keys, int(net::kMostLook), &body) : -1;
     if (n < 0) return;  // being changed: the last one holds
+    const int cnt = std::min(n, int(net::kMostLook));
     g_net.card.body = uint8_t(body != 0);
-    g_net.card.look.assign(keys, keys + size_t(n) * net::kKey);
+    g_net.card.look.assign(keys, keys + size_t(cnt) * net::kKey);
 }
 
 // ---- The puppets ----

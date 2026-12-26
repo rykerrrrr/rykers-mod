@@ -7,7 +7,7 @@
 #define L(n) const int SL_##n = (int)(offsetof(ID3D12GraphicsCommandList7Vtbl, n) / sizeof(void*))
 #define D(n) const int SD_##n = (int)(offsetof(ID3D12Device10Vtbl, n) / sizeof(void*))
 #define Q(n) const int SQ_##n = (int)(offsetof(ID3D12CommandQueueVtbl, n) / sizeof(void*))
-L(Close);L(Reset);L(ClearState);L(DrawInstanced);L(DrawIndexedInstanced);L(DispatchMesh);L(ExecuteIndirect);
+L(Release);L(Close);L(Reset);L(ClearState);L(DrawInstanced);L(DrawIndexedInstanced);L(DispatchMesh);L(ExecuteIndirect);
 L(SetPipelineState);L(SetPipelineState1);L(SetDescriptorHeaps);L(SetGraphicsRootSignature);L(SetComputeRootSignature);
 L(SetGraphicsRootDescriptorTable);L(SetComputeRootDescriptorTable);L(SetGraphicsRoot32BitConstant);L(SetComputeRoot32BitConstant);
 L(SetGraphicsRoot32BitConstants);L(SetComputeRoot32BitConstants);L(SetGraphicsRootConstantBufferView);L(SetComputeRootConstantBufferView);

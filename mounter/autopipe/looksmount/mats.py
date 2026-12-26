@@ -13,7 +13,7 @@ def nested(fs, path, depth=0):
     if d is None: return {}
     sh, k = vmt.parse(d.decode("latin-1"))
     if sh != "patch": return k
-    inc = str(k.get("include", "")).replace("\\", "/").lower()
+    inc = vmt.include_path(k.get("include", ""))
     out = dict(nested(fs, inc, depth + 1)) if inc and depth < 4 else {}
     for b in ("insert", "replace"):
         if isinstance(k.get(b), dict): out.update(k[b])

@@ -47,10 +47,16 @@ def choose(lo, hi, start, land, own_sea=False, floor=None):
 
 def land(spots):
     """The game's things above the water near the spot, with their tops (spots.py's rule: at most 600 m wide)."""
-    import os, pickle
-    if not all(os.path.isfile(os.path.join(spots.AG, *p)) for p in (("realmap1", "data", "index.pkl"), ("zbn", "boxes.pkl"))):
+    import os
+    ip, bp = os.path.join(spots.AG, "realmap1", "data", "index.pkl"), os.path.join(spots.AG, "zbn", "boxes.pkl")
+    if not (os.path.isfile(ip) and os.path.isfile(bp)):
         return None
-    X = pickle.load(open(os.path.join(spots.AG, "realmap1", "data", "index.pkl"), "rb")); B = pickle.load(open(os.path.join(spots.AG, "zbn", "boxes.pkl"), "rb"))
-    a = [v[0] + v[1] for v in B.values()] + [o["box"][12:18] for o in X]
-    return [(b[0], b[3], b[1], b[4], b[5]) for b in a if b[5] > 1 and max(b[3] - b[0], b[4] - b[1]) <= 600
-            and b[3] >= BOX[0] - 800 and b[0] <= BOX[1] + 800 and b[4] >= BOX[2] - 800 and b[1] <= BOX[3] + 800]
+    try:
+        X, B = spots.load_pickle(ip), spots.load_pickle(bp)
+        if not isinstance(X, list) or not isinstance(B, dict):
+            return None
+        a = [v[0] + v[1] for v in B.values()] + [o["box"][12:18] for o in X]
+        return [(b[0], b[3], b[1], b[4], b[5]) for b in a if b[5] > 1 and max(b[3] - b[0], b[4] - b[1]) <= 600
+                and b[3] >= BOX[0] - 800 and b[0] <= BOX[1] + 800 and b[4] >= BOX[2] - 800 and b[1] <= BOX[3] + 800]
+    except Exception:
+        return None

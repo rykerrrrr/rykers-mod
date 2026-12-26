@@ -30,6 +30,7 @@
 #include <atomic>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "copyplace.h"
@@ -45,10 +46,15 @@ typedef NTSTATUS(NTAPI* CreateFn)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_
 typedef NTSTATUS(NTAPI* OpenFn)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, ULONG, ULONG);
 typedef NTSTATUS(NTAPI* SetFn)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, int);
 typedef NTSTATUS(NTAPI* AttrFn)(POBJECT_ATTRIBUTES, PVOID);
+typedef VOID(NTAPI* ApcFn)(PVOID, PIO_STATUS_BLOCK, ULONG);
+typedef NTSTATUS(NTAPI* WriteFn)(HANDLE, HANDLE, ApcFn, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
+typedef NTSTATUS(NTAPI* WriteGatherFn)(HANDLE, HANDLE, ApcFn, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER, PULONG);
 CreateFn g_create;
 OpenFn g_open;
 SetFn g_set;
 AttrFn g_attr, g_full;
+WriteFn g_write;
+WriteGatherFn g_gather;
 
 wstring g_dir;                      // the mods folder
 wstring g_story, g_room;            // <data>\7952987A\saves and %LOCALAPPDATA%\larp\sandbox
@@ -60,7 +66,8 @@ std::atomic<int> g_state{SANDBOX_STORY};
 std::atomic<int> g_seen{0}, g_turned{0}, g_denied{0};  // calls on the story's folder; of those sent to the copy; refused
 std::atomic<ULONGLONG> g_wrote{0};  // the last time the game changed something there
 std::atomic<int> g_writes{0}, g_madeAt{0};  // how often; and how often when the copy was last made new
-std::atomic<int> g_hooks{0};
+std::atomic<int> g_hooks{0}, g_writeHooks{0}, g_gatherHooks{0};
+std::atomic<DWORD> g_storySerial{0};  // volume of the story's saves; handles on other volumes can't be in them
 enum { GAME_NOWHERE, GAME_HERE, GAME_ELSEWHERE };
 std::atomic<int> g_game{GAME_NOWHERE};  // where the game itself last read or wrote what is in a save: in g_story, or in another save folder
 std::atomic<bool> g_watch{false};   // the lock was asked for at least once: from then on changes through open handles count too
@@ -99,13 +106,14 @@ struct Pass {
 };
 struct Hold {
     bool good = false;
+    int was = 0;
     explicit Hold(DWORD most = 3000) {
-        g_hold = 1;
+        was = g_hold.exchange(1);
         for (const ULONGLONG end = GetTickCount64() + most; !(good = g_inside == 0) && GetTickCount64() < end;) Sleep(1);
         if (good) g_holder = GetCurrentThreadId();
-        else g_hold = 0;
+        else g_hold = was;  // could not shut the gate: give it back as it was (openNow keeps 2)
     }
-    ~Hold() { if (good) g_holder = 0, g_hold = 0; }
+    ~Hold() { if (good) g_holder = 0, g_hold = was; }
     Hold(const Hold&) = delete;
 };
 
@@ -159,12 +167,125 @@ void bare(const wchar_t** s, size_t* n) {
     for (const wchar_t* p : {L"\\??\\", L"\\\\?\\"})
         if (*n >= 4 && !wmemcmp(*s, p, 4)) { *s += 4; *n -= 4; return; }
 }
+// \\?\Volume{GUID}\... -> the drive letter it is mounted at, if any.
+bool volumeDrive(const wchar_t* s, size_t n, wstring* out) {
+    if (n < 8 || CompareStringOrdinal(s, 7, L"Volume{", 7, TRUE) != CSTR_EQUAL) return false;
+    size_t close = 7;
+    while (close < n && s[close] != L'}') ++close;
+    if (close >= n) return false;
+    const size_t vlen = close + 1;
+    if (vlen < n && s[vlen] != L'\\') return false;
+    for (wchar_t d = L'A'; d <= L'Z'; ++d) {
+        wchar_t vol[600];
+        const wchar_t root[4] = {d, L':', L'\\', 0};
+        if (!GetVolumeNameForVolumeMountPointW(root, vol, 600)) continue;
+        size_t vl = wcslen(vol);
+        while (vl && vol[vl - 1] == L'\\') --vl;
+        if (vl < 4 || CompareStringOrdinal(vol, 4, L"\\\\?\\", 4, TRUE) != CSTR_EQUAL) continue;
+        if (vl - 4 != vlen || CompareStringOrdinal(vol + 4, int(vlen), s, int(vlen), TRUE) != CSTR_EQUAL) continue;
+        out->assign(1, d);
+        out->push_back(L':');
+        out->append(s + vlen, n - vlen);
+        return true;
+    }
+    return false;
+}
+// A path as Windows means it: device prefixes off, "." and ".." worked out, doubled "\" dropped, volume devices turned into drive letters.
+// False: a NUL inside, or ".." that climbs above the root.
+bool canonical(const wchar_t* s, size_t n, wstring* out) {
+    if (!s || !n || wmemchr(s, 0, n)) return false;
+    bool prefixed = false;
+    if (n >= 4 && (!wmemcmp(s, L"\\??\\", 4) || !wmemcmp(s, L"\\\\?\\", 4) || !wmemcmp(s, L"\\\\.\\", 4))) {
+        s += 4;
+        n -= 4;
+        prefixed = true;
+        if (!n) return false;
+    }
+    wstring uncTmp, volTmp;
+    bool mapped = false;
+    if (prefixed) {
+        if (n >= 4 && CompareStringOrdinal(s, 4, L"UNC\\", 4, TRUE) == CSTR_EQUAL) {
+            uncTmp = L"\\\\";
+            uncTmp.append(s + 4, n - 4);
+            s = uncTmp.c_str();
+            n = uncTmp.size();
+            mapped = true;
+        } else if (volumeDrive(s, n, &volTmp)) {
+            s = volTmp.c_str();
+            n = volTmp.size();
+            mapped = true;
+        } else if (n >= 7 && CompareStringOrdinal(s, 7, L"Volume{", 7, TRUE) == CSTR_EQUAL) {
+            *out = L"\\\\?\\" + wstring(s, n);  // a volume with no drive letter: keep it openable
+            return true;
+        }
+    }
+    if (prefixed && !mapped) {
+        const bool drive = n >= 2 && s[1] == L':';
+        const bool global = n >= 10 && CompareStringOrdinal(s, 10, L"GLOBALROOT", 10, TRUE) == CSTR_EQUAL;
+        if (!drive && !global) {  // a pipe or another device, not a file path
+            *out = L"\\\\.\\" + wstring(s, n);
+            return true;
+        }
+    }
+    const bool unc = n >= 2 && s[0] == L'\\' && s[1] == L'\\';
+    bool rooted = !unc && s[0] == L'\\';
+    std::vector<std::pair<const wchar_t*, size_t>> seg;
+    seg.reserve(8);
+    size_t i = unc ? 2 : rooted ? 1 : 0;
+    while (i < n) {
+        while (i < n && s[i] == L'\\') ++i;
+        if (i >= n) break;
+        const size_t a = i;
+        while (i < n && s[i] != L'\\') ++i;
+        const wchar_t* p = s + a;
+        const size_t k = i - a;
+        if (k == 1 && p[0] == L'.') continue;
+        if (k == 2 && p[0] == L'.' && p[1] == L'.') {
+            const size_t keep = unc ? 2 : rooted ? 1 : (!seg.empty() && seg[0].second == 2 && seg[0].first[1] == L':') ? 1 : 0;
+            if (seg.size() <= keep) return false;
+            seg.pop_back();
+            continue;
+        }
+        seg.push_back({p, k});
+    }
+    if (!seg.empty() && seg[0].second == 10 && CompareStringOrdinal(seg[0].first, 10, L"GLOBALROOT", 10, TRUE) == CSTR_EQUAL) {
+        seg.erase(seg.begin());
+        rooted = true;
+    }
+    if (seg.empty()) {
+        if (!rooted && !unc) return false;
+        *out = unc ? L"\\\\" : L"\\";
+        return true;
+    }
+    wstring r;
+    if (unc) r = L"\\\\";
+    else if (rooted) r = L"\\";
+    for (size_t j = 0; j < seg.size(); ++j) {
+        if (j) r += L'\\';
+        r.append(seg[j].first, seg[j].second);
+    }
+    if (!unc && !rooted && seg.size() == 1 && seg[0].second == 2 && seg[0].first[1] == L':') r += L'\\';
+    if (r.size() > 8 && CompareStringOrdinal(r.c_str(), 8, L"\\Device\\", 8, TRUE) == CSTR_EQUAL) {
+        for (wchar_t d = L'A'; d <= L'Z'; ++d) {
+            const wchar_t drive[3] = {d, L':', 0};
+            wchar_t target[1024];
+            if (!QueryDosDeviceW(drive, target, 1024)) continue;
+            const size_t tl = wcslen(target);
+            if (!tl || r.size() < tl || CompareStringOrdinal(r.c_str(), int(tl), target, int(tl), TRUE) != CSTR_EQUAL) continue;
+            if (r.size() != tl && r[tl] != L'\\') continue;
+            const wstring tail = r.size() == tl ? wstring(L"\\") : r.substr(tl);
+            r = wstring(drive) + tail;
+            break;
+        }
+    }
+    *out = std::move(r);
+    return true;
+}
 // The part of a path below the story's save folder ("" for the folder itself), by the name we know or the one it really has; null: it isn't there.
-const wchar_t* below(const wchar_t* s, size_t n, size_t* rest) {
-    bare(&s, &n);
-    if (const wchar_t* r = under(s, n, g_story, rest)) return r;
+const wchar_t* belowBody(const wstring& body, size_t* rest) {
+    if (const wchar_t* r = under(body.c_str(), body.size(), g_story, rest)) return r;
     const Real* real = g_real;
-    return real ? under(s, n, real->story, rest) : nullptr;
+    return real ? under(body.c_str(), body.size(), real->story, rest) : nullptr;
 }
 // ...\7952987A\saves of any kind, and what is below it.
 bool savesAnywhere(const wchar_t* s, size_t n) {
@@ -175,6 +296,39 @@ bool savesAnywhere(const wchar_t* s, size_t n) {
     return false;
 }
 wstring turned(int way, const wchar_t* rest, size_t n) { return wstring(L"\\??\\") + g_to[way] + wstring(rest, n); }
+bool insideCopy(int way, const wstring& path) {
+    wstring body;
+    size_t rest;
+    return canonical(path.c_str(), path.size(), &body) && under(body.c_str(), body.size(), g_to[way], &rest) != nullptr;
+}
+wstring finalOf(const wstring& p);  // below, under Our own file work
+wstring longPath(const wstring& p); // below, an openable form that is not limited to MAX_PATH
+// A path we did not know, followed by Windows: does it really lead into the story's saves (short name, link, subst, volume)?
+bool leadsToStory(const wstring& body) {
+    if (body.compare(0, 4, L"\\\\.\\") == 0) return false;  // a pipe or another device, not a file in the saves
+    const DWORD e = GetLastError();
+    const Ours o;
+    wstring at = body;
+    if (at.empty()) return true;
+    if (!(at[0] == L'\\' || (at.size() >= 3 && at[1] == L':' && at[2] == L'\\'))) {
+        std::vector<wchar_t> b(500);
+        DWORD n = GetFullPathNameW(at.c_str(), DWORD(b.size()), b.data(), nullptr);
+        if (n >= b.size()) {
+            b.resize(n);
+            n = GetFullPathNameW(at.c_str(), DWORD(b.size()), b.data(), nullptr);
+        }
+        if (n && n < b.size()) at.assign(b.data(), n);
+    }
+    wstring f = finalOf(at);
+    if (f.empty() && at.find(L':') == wstring::npos && at.compare(0, 2, L"\\\\") != 0) f = finalOf(L"\\\\?\\" + at);
+    SetLastError(e);
+    if (f.empty()) return true;  // Windows can't say where it leads: refuse rather than guess
+    wstring fb;
+    if (!canonical(f.c_str(), f.size(), &fb)) return true;
+    if (fb.compare(0, 4, L"\\\\?\\") == 0) fb.erase(0, 4);  // an unmounted volume path matches the bare real path
+    size_t rest;
+    return belowBody(fb, &rest) || savesAnywhere(fb.c_str(), fb.size());
+}
 
 // What an open handle means, or what has `name` below it (it may be a folder above the story's). UNSURE: a save folder we don't know, or Windows can't say.
 enum Where { NOT, STORY, COPY, UNSURE };
@@ -202,22 +356,51 @@ Where leads(HANDLE h, const wchar_t* name = nullptr, size_t len = 0, wstring* fu
     SetLastError(e);
     if (!disk) return NOT;  // a pipe, a socket
     if (!n) return UNSURE;
-    wstring s(p.data(), n);
+    wstring raw(p.data(), n);
+    bool composed = false;
+    if (len && !sure) return UNSURE;  // only a volume-relative fallback name: with a relative part it can't be placed safely
     if (len) {
-        if (s.back() != L'\\') s += L'\\';
-        s.append(name, len);
+        if (name && name[0] == L'\\') raw.assign(name, len);  // the name is whole on its own; the handle isn't its root
+        else {
+            if (raw.empty() || raw.back() != L'\\') raw += L'\\';
+            raw.append(name, len);
+            composed = true;
+        }
     }
-    if (full) *full = s;
+    wstring body;
+    if (composed) {  // the relative name may lead through a short name, a link or ".." of its own: where does Windows really put it?
+        wstring plain;
+        if (!canonical(raw.c_str(), raw.size(), &plain)) return UNSURE;
+        wstring real = finalOf(raw);
+        if (real.empty()) {  // e.g. "0:$DATA" or "C:sub.txt": resolve the folder it lands in and keep the relative name
+            const size_t k = plain.find_last_of(L'\\');
+            if (k != wstring::npos && k >= 2 && k + 1 < plain.size()) {
+                wstring parent = finalOf(plain.substr(0, k));
+                if (!parent.empty()) {
+                    if (parent.back() == L'\\') parent.pop_back();
+                    real = parent + plain.substr(k);
+                }
+            }
+        }
+        if (real.empty()) {
+            const bool drive = plain.size() >= 2 && plain[1] == L':', unc = plain.compare(0, 2, L"\\\\") == 0;
+            if (!drive && !unc) return UNSURE;
+            real = finalOf(plain);
+            if (real.empty() && drive) real = finalOf(L"\\\\?\\" + plain);
+            if (real.empty() && unc) real = finalOf(L"\\\\?\\UNC\\" + plain.substr(2));
+        }
+        if (real.empty() || !canonical(real.c_str(), real.size(), &body)) return UNSURE;
+        sure = true;
+    } else if (!canonical(raw.c_str(), raw.size(), &body)) return UNSURE;
+    if (full) *full = body;
+    wstring cmp = body;
+    if (cmp.compare(0, 4, L"\\\\?\\") == 0) cmp.erase(0, 4);  // an unmounted volume path matches the bare real path
+    if (!sure) return UNSURE;  // Windows could not give a full path: refuse rather than guess (a fallback name alone is not enough)
     size_t rest;
-    if (sure) {
-        if (below(s.c_str(), s.size(), &rest)) return STORY;
-        const wchar_t* q = s.c_str();
-        size_t k = s.size();
-        bare(&q, &k);
-        const Real* real = g_real;
-        if (under(q, k, g_room, &rest) || (real && under(q, k, real->room, &rest))) return COPY;
-    }
-    return savesAnywhere(s.c_str(), s.size()) ? UNSURE : NOT;
+    if (belowBody(cmp, &rest)) return STORY;
+    const Real* real = g_real;
+    if (under(cmp.c_str(), cmp.size(), g_room, &rest) || (real && under(cmp.c_str(), cmp.size(), real->room, &rest))) return COPY;
+    return savesAnywhere(cmp.c_str(), cmp.size()) ? UNSURE : NOT;
 }
 
 constexpr ACCESS_MASK kWrites = FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_ATTRIBUTES | FILE_WRITE_EA | FILE_DELETE_CHILD | DELETE | GENERIC_WRITE |
@@ -235,7 +418,7 @@ bool isNumber(const wchar_t* s, size_t n) {
 bool isPart(const wchar_t* s, size_t n) {
     const wstring p(s, n);
     const size_t a = p.find_last_of(L'\\'), b = a == wstring::npos || !a ? a : p.find_last_of(L'\\', a - 1), c = b == wstring::npos || !b ? b : p.find_last_of(L'\\', b - 1);
-    if (a == wstring::npos || b == wstring::npos || c == wstring::npos || !isNumber(s + a + 1, n - a - 1) || p[b + 1] != L'v') return false;
+    if (a == wstring::npos || b == wstring::npos || c == wstring::npos || a < b + 2 || !isNumber(s + a + 1, n - a - 1) || p[b + 1] != L'v') return false;
     size_t v = a - b - 2;
     if (v > 4 && !p.compare(a - 4, 4, L".new")) v -= 4;
     return isNumber(s + b + 2, v) && p.find(L'~', c) < b;
@@ -268,52 +451,110 @@ bool lastOne(const wchar_t* s, size_t n);
 // One path the game uses. 0: leave it. 1: `o` and `u` now say where to go instead. -1: refuse.
 struct Way { OBJECT_ATTRIBUTES o; UNICODE_STRING u; wstring path, content; Pass pass; };
 int refuse() { ++g_denied; return -1; }
-int where(const OBJECT_ATTRIBUTES* in, ACCESS_MASK want, bool makes, Way* w, bool drops = false) {
-    if (!in || !in->ObjectName || !in->ObjectName->Buffer) return 0;
-    const wchar_t* s = in->ObjectName->Buffer;
-    const size_t n = in->ObjectName->Length / 2;
-    const bool writes = makes || (want & kWrites);
-    drops |= (want & DELETE) != 0;
-    if (in->RootDirectory) {
-        wstring full;
-        if (!writes || !g_watch || ours()) return 0;
-        const Where is = leads(in->RootDirectory, s, n, &full);
-        if (is == NOT) return 0;
-        w->pass.enter();
-        if (is != COPY && g_way >= 0) return refuse();
-        count();
-        return is == STORY && drops && lastOne(full.c_str(), full.size()) ? refuse() : 0;
-    }
-    size_t rest;
-    const wchar_t* r = below(s, n, &rest);
-    if (!r && !savesAnywhere(s, n)) return 0;
-    if (ours()) return 0;
-    const bool data = writes || (want & (FILE_READ_DATA | GENERIC_READ));
-    if (!r) {  // a save folder, and not the one that is watched
-        if (data && isPart(s, n) && gameCalls()) {
-            AcquireSRWLockExclusive(&g_lock);
-            if (g_else.empty()) g_else.assign(s, n);
-            ReleaseSRWLockExclusive(&g_lock);
-            g_game = GAME_ELSEWHERE;
-        }
-        if (!writes) return 0;
-        w->pass.enter();
-        return g_way >= 0 ? refuse() : 0;
-    }
-    ++g_seen;
-    if (data && g_game != GAME_HERE && isPart(r, rest) && gameCalls()) g_game = GAME_HERE;
-    if (writes) { w->pass.enter(); count(); }
-    const int way = g_way.load();
-    if (way < 0) return drops && lastOne(r, rest) ? refuse() : 0;
-    if (!makes && (want & (FILE_READ_DATA | GENERIC_READ)) && isContent(r, rest)) w->content.assign(r, rest);
-    w->path = turned(way, r, rest);
+int turnInto(const OBJECT_ATTRIBUTES* in, const wchar_t* r, size_t n, int way, Way* w) {
+    w->path = turned(way, r, n);
+    if (w->path.size() * 2 + 2 > 0xFFFF || !insideCopy(way, w->path)) return refuse();
     w->u.Buffer = &w->path[0];
     w->u.Length = USHORT(w->path.size() * 2);
     w->u.MaximumLength = USHORT(w->u.Length + 2);
     w->o = *in;
     w->o.ObjectName = &w->u;
+    w->o.RootDirectory = nullptr;  // w->path is whole on its own
     ++g_turned;
     return 1;
+}
+int where(const OBJECT_ATTRIBUTES* in, ACCESS_MASK want, bool makes, Way* w, bool drops = false) {
+    if (!in || !in->ObjectName || !in->ObjectName->Buffer) return 0;
+    if (ours()) return 0;
+    const wchar_t* s = in->ObjectName->Buffer;
+    const size_t n = in->ObjectName->Length / 2;
+    const bool writes = makes || (want & kWrites);
+    drops |= (want & DELETE) != 0;
+    // With a RootDirectory NT treats any name not starting with '\' as relative to that handle, also "0:$DATA" and "C:sub.txt".
+    if (in->RootDirectory && !(n && s[0] == L'\\')) {
+        if (!writes) {  // a read through a directory handle: with the lock on it must not read the story directly either
+            w->pass.enter();  // the gate covers the decision and the call itself: a switch waits for it, and the copy can't be renewed under it
+            const int wayNow = g_way.load();
+            if (wayNow < 0) return 0;
+            wstring full;
+            const Where is = leads(in->RootDirectory, s, n, &full);
+            if (is == UNSURE) return refuse();  // Windows can't say where it lands: refuse rather than read the story
+            if (is != STORY) return 0;
+            if (full.compare(0, 4, L"\\\\?\\") == 0) full.erase(0, 4);
+            size_t rest = 0;
+            const wchar_t* r = belowBody(full, &rest);
+            if (!r) return refuse();
+            if ((want & (FILE_READ_DATA | GENERIC_READ)) && isContent(r, rest)) w->content.assign(r, rest);
+            ++g_seen;
+            return turnInto(in, r, rest, wayNow, w);
+        }
+        w->pass.enter();  // the gate covers the decision and the call itself: a switch waits for it
+        if (!g_watch) return 0;
+        wstring full;
+        const Where is = leads(in->RootDirectory, s, n, &full);
+        const int wayNow = g_way.load();
+        if (is == NOT) {
+            if (wayNow < 0) return 0;
+            wstring rootFull;
+            const Where root = leads(in->RootDirectory, nullptr, 0, &rootFull);
+            if (root == NOT) return 0;
+            return refuse();
+        }
+        if (wayNow >= 0 && is != COPY) return refuse();
+        if (wayNow >= 0) {
+            wstring rootFull;
+            const Where root = leads(in->RootDirectory, nullptr, 0, &rootFull);
+            if (root != COPY) return refuse();
+        }
+        if (wayNow < 0 && drops && g_after && is == UNSURE) return refuse();  // cannot tell where a delete would land
+        count();
+        return is == STORY && drops && lastOne(full.c_str(), full.size()) ? refuse() : 0;
+    }
+    wstring body;
+    const DWORD lastError = GetLastError();
+    const bool good = canonical(s, n, &body);
+    SetLastError(lastError);
+    if (!good) {
+        if (writes) {
+            w->pass.enter();
+            if (g_way.load() >= 0) return refuse();
+        }
+        return 0;
+    }
+    wstring cmp = body;
+    if (cmp.compare(0, 4, L"\\\\?\\") == 0) cmp.erase(0, 4);  // an unmounted volume path matches the bare real path
+    size_t rest = 0;
+    const wchar_t* r = belowBody(cmp, &rest);
+    if (!r && !savesAnywhere(cmp.c_str(), cmp.size())) {
+        if (!writes) return 0;
+        w->pass.enter();  // an alias outside the story's name pattern can still lead there: a switch must wait for it
+        const int wayNow = g_way.load();
+        if ((wayNow >= 0 || (drops && g_after)) && leadsToStory(body)) return refuse();
+        return 0;
+    }
+    const bool data = writes || (want & (FILE_READ_DATA | GENERIC_READ));
+    if (!r) {  // a save folder, and not the one that is watched
+        if (data && isPart(cmp.c_str(), cmp.size()) && gameCalls()) {
+            AcquireSRWLockExclusive(&g_lock);
+            if (g_else.empty()) g_else.assign(cmp);
+            ReleaseSRWLockExclusive(&g_lock);
+            g_game = GAME_ELSEWHERE;
+        }
+        if (!writes) return 0;
+        w->pass.enter();
+        return g_way.load() >= 0 ? refuse() : 0;
+    }
+    ++g_seen;
+    if (data && g_game != GAME_HERE && isPart(r, rest) && gameCalls()) g_game = GAME_HERE;
+    w->pass.enter();  // reads too: renew() waits, so a read never goes to an old copy that is about to be wiped
+    const int way = g_way.load();
+    if (way < 0) {
+        if (writes) count();
+        return drops && lastOne(r, rest) ? refuse() : 0;
+    }
+    if (!makes && (want & (FILE_READ_DATA | GENERIC_READ)) && isContent(r, rest)) w->content.assign(r, rest);
+    if (writes) count();
+    return turnInto(in, r, rest, way, w);
 }
 
 ULONGLONG hashOf(const std::vector<char>& d) {
@@ -322,7 +563,7 @@ ULONGLONG hashOf(const std::vector<char>& d) {
     return h;
 }
 bool slurp(const wstring& f, std::vector<char>* out) {
-    const HANDLE h = CreateFileW(f.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    const HANDLE h = CreateFileW(longPath(f).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER n{};
     bool good = GetFileSizeEx(h, &n) && n.QuadPart < (64ll << 20);
@@ -350,35 +591,47 @@ bool whole(const wstring& dir) {
     parts -= 2;
     if (slurp(dir + L"\\blobs", &c) ? c.size() != 4 || memcmp(c.data(), &parts, 4) : GetLastError() != ERROR_FILE_NOT_FOUND) return false;
     for (uint32_t i = 0; i < parts; ++i) {
-        const DWORD a = GetFileAttributesW((dir + L"\\" + std::to_wstring(i)).c_str());
+        const DWORD a = GetFileAttributesW(longPath(dir + L"\\" + std::to_wstring(i)).c_str());
         if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_DIRECTORY)) return false;
     }
     return true;
+}
+// The same search without regard to case: Windows finds \V33 as well as \v33.
+size_t findVersion(const wstring& p, size_t from) {
+    for (size_t i = from; i + 1 < p.size(); ++i)
+        if (p[i] == L'\\' && (p[i + 1] == L'v' || p[i + 1] == L'V')) return i;
+    return wstring::npos;
 }
 // The lock has opened, and the game wants to delete (something in) a version of a story save: is it the newest whole one there is? Vodka only ever throws away
 // what has a newer whole one beside it. If it believes so of one that is in the sandbox's copy, the story's last one would go.
 bool lastOne(const wchar_t* s, size_t n) {
     if (!g_after) return false;
-    size_t rest;
-    if (const wchar_t* r = below(s, n, &rest)) s = r, n = rest;
     const DWORD e = GetLastError();
+    wstring body;
+    if (!canonical(s, n, &body)) return false;
+    if (body.compare(0, 4, L"\\\\?\\") == 0) body.erase(0, 4);
+    size_t rest;
+    if (const wchar_t* r = belowBody(body, &rest)) body = wstring(r, rest);
     const Ours o;
-    const wstring p(s, n);
+    const wstring p = body;
+    const wchar_t* sp = p.c_str();
+    const size_t pn = p.size();
     bool last = false;
-    for (size_t a = p.find(L"\\v"); a != wstring::npos && !last; a = p.find(L"\\v", a + 1)) {
-        const size_t b = std::min(p.find(L'\\', a + 1), n), c = a ? p.find_last_of(L'\\', a - 1) : wstring::npos;
-        if (c == wstring::npos || !isNumber(s + a + 2, b - a - 2)) continue;
+    for (size_t a = findVersion(p, 0); a != wstring::npos && !last; a = findVersion(p, a + 1)) {
+        const size_t b = std::min(p.find(L'\\', a + 1), pn), c = a ? p.find_last_of(L'\\', a - 1) : wstring::npos;
+        if (c == wstring::npos || !isNumber(sp + a + 2, b - a - 2)) continue;
         const wstring save = p.substr(c, a - c), at = g_story + p.substr(0, a);
         if (save.find(L'~') == wstring::npos || save.find(L'.') != wstring::npos) continue;  // ...~hash.gone: the player deleted that save
-        if (GetFileAttributesW((at + p.substr(a, b - a)).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
-        const ULONGLONG is = wcstoull(s + a + 2, nullptr, 10);
+        if (GetFileAttributesW(longPath(at + p.substr(a, b - a)).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+        const ULONGLONG is = wcstoull(p.substr(a + 2, b - a - 2).c_str(), nullptr, 10);
         last = true;
         WIN32_FIND_DATAW f;
-        const HANDLE h = FindFirstFileW((at + L"\\v*").c_str(), &f);
+        const HANDLE h = FindFirstFileW(longPath(at + L"\\v*").c_str(), &f);
         if (h == INVALID_HANDLE_VALUE) continue;
         do {
             const size_t k = wcslen(f.cFileName);
-            if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && isNumber(f.cFileName + 1, k - 1) && wcstoull(f.cFileName + 1, nullptr, 10) > is && whole(at + L"\\" + f.cFileName)) last = false;
+            if ((f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && k > 1 && (f.cFileName[0] == L'v' || f.cFileName[0] == L'V') && isNumber(f.cFileName + 1, k - 1) &&
+                wcstoull(f.cFileName + 1, nullptr, 10) > is && whole(longPath(at + L"\\" + f.cFileName))) last = false;
         } while (last && FindNextFileW(h, &f));
         FindClose(h);
     }
@@ -403,71 +656,276 @@ void noteRead(const Way& w) {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+// The handle itself is asked where the call really landed. A handle on the story's saves or one Windows can't place is undone as far as the open itself allows.
+typedef NTSTATUS(NTAPI* QueryFn)(HANDLE, PIO_STATUS_BLOCK, PVOID, ULONG, int);
+bool fileIndex(HANDLE h, ULONGLONG* id) {
+    static QueryFn q = reinterpret_cast<QueryFn>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    if (!q) return false;
+    struct { LARGE_INTEGER index; } info{};
+    IO_STATUS_BLOCK ios{};
+    if (q(h, &ios, &info, sizeof info, 6) < 0) return false;  // FileInternalInformation
+    *id = ULONGLONG(info.index.QuadPart);
+    return true;
+}
+struct FileId { bool fileId = false; ULONGLONG vol = 0; UCHAR fid[16]{}; bool info = false; DWORD serial = 0, hi = 0, lo = 0; bool index = false; ULONGLONG idx = 0; };
+void noteId(HANDLE h, FileId* id) {
+    FILE_ID_INFO fi{};
+    if (GetFileInformationByHandleEx(h, FileIdInfo, &fi, sizeof fi)) {
+        id->fileId = true;
+        id->vol = fi.VolumeSerialNumber;
+        memcpy(id->fid, fi.FileId.Identifier, sizeof id->fid);
+    }
+    BY_HANDLE_FILE_INFORMATION i{};
+    if (GetFileInformationByHandle(h, &i)) {
+        id->info = true;
+        id->serial = i.dwVolumeSerialNumber;
+        id->hi = i.nFileIndexHigh;
+        id->lo = i.nFileIndexLow;
+    }
+    ULONGLONG ix = 0;
+    if (fileIndex(h, &ix)) id->index = true, id->idx = ix;
+}
+bool sameId(const FileId& id, HANDLE h) {
+    if (id.fileId) {  // volume serial + 128-bit file id: strongest, also works on write-only handles
+        FILE_ID_INFO fi{};
+        if (GetFileInformationByHandleEx(h, FileIdInfo, &fi, sizeof fi))
+            return fi.VolumeSerialNumber == id.vol && !memcmp(fi.FileId.Identifier, id.fid, sizeof id.fid);
+        return false;
+    }
+    if (id.info) {
+        BY_HANDLE_FILE_INFORMATION i{};
+        if (GetFileInformationByHandle(h, &i)) return i.dwVolumeSerialNumber == id.serial && i.nFileIndexHigh == id.hi && i.nFileIndexLow == id.lo;
+    }
+    if (id.index) {
+        ULONGLONG ix = 0;
+        if (fileIndex(h, &ix)) return ix == id.idx;
+    }
+    return false;
+}
+bool clearReadonly(HANDLE h);
+bool markDelete(HANDLE h) {
+    FILE_DISPOSITION_INFO d{TRUE};
+    return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof d) != FALSE;
+}
+bool absolutePath(const wstring& p) {
+    return (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') || (p.size() >= 2 && p[0] == L'\\' && p[1] == L'\\');
+}
+// Undo the file or folder this very open made. The original handle can forbid sharing (ShareAccess 0 or only FILE_SHARE_READ), so its file id is taken,
+// the handle is closed first to drop the sharing, and only then is the path reopened with DELETE and checked against that id before it is marked for deletion.
+bool undoCreated(HANDLE* h, const wstring& full) {
+    if (!h || !*h || *h == INVALID_HANDLE_VALUE) return false;
+    const DWORD e = GetLastError();
+    const Ours o;
+    FileId id;
+    noteId(*h, &id);
+    wstring path = full;
+    if (!absolutePath(path)) {  // e.g. FileNameInfo's \Users\... without a drive: ask the handle for its NT device path before closing it
+        path.clear();
+        for (const DWORD cap : {1200u, 33000u}) {
+            std::vector<wchar_t> b(cap);
+            const DWORD n = GetFinalPathNameByHandleW(*h, b.data(), cap, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+            if (!n) break;
+            if (n >= cap) continue;
+            const wstring nt(b.data(), n);
+            wstring canon;
+            if (!canonical(nt.c_str(), nt.size(), &canon)) break;
+            if (absolutePath(canon)) path = canon;
+            else if (canon.compare(0, 8, L"\\Device\\") == 0) path = L"\\\\.\\GLOBALROOT" + canon;
+            break;
+        }
+    }
+    HANDLE orig = *h;
+    *h = nullptr;
+    bool gone = markDelete(orig);  // same handle: no sharing conflict if it has DELETE access
+    CloseHandle(orig);
+    if (!gone && absolutePath(path) && (id.fileId || id.info || id.index)) {
+        for (int i = 0; i < 3 && !gone; ++i) {
+            if (i) Sleep(10);
+            const HANDLE c = CreateFileW(longPath(path).c_str(), DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (c == INVALID_HANDLE_VALUE) continue;
+            if (sameId(id, c)) {
+                clearReadonly(c);
+                gone = markDelete(c);
+            }
+            CloseHandle(c);
+        }
+    }
+    SetLastError(e);
+    return gone;
+}
+bool settledWrite(HANDLE* h, bool created) {
+    if (!h || !*h || *h == INVALID_HANDLE_VALUE) return true;
+    const DWORD e = GetLastError();
+    wstring full;
+    const Where is = leads(*h, nullptr, 0, &full);
+    if (is != STORY && is != UNSURE) { SetLastError(e); return true; }
+    if (created) {
+        undoCreated(h, full);  // undo a file or folder this open made in the story (or somewhere Windows can't place)
+    } else {
+        const Ours o;
+        CloseHandle(*h);  // an old story file opened for writing is just closed: delete-on-close was not passed to the open, so it stays
+        *h = nullptr;
+    }
+    SetLastError(e);
+    return false;
+}
+
 NTSTATUS NTAPI onCreate(PHANDLE h, ACCESS_MASK a, POBJECT_ATTRIBUTES o, PIO_STATUS_BLOCK s, PLARGE_INTEGER z, ULONG f, ULONG sh, ULONG how, ULONG opt, PVOID ea, ULONG en) {
+    const bool own = ours();
     Way w;
-    const int go = where(o, a, how != FILE_OPEN || (opt & FILE_DELETE_ON_CLOSE), &w, (opt & FILE_DELETE_ON_CLOSE) != 0);
+    const bool del = (opt & FILE_DELETE_ON_CLOSE) != 0;
+    const bool makes = how != FILE_OPEN || del;
+    const int go = where(o, a, makes, &w, del);
     if (go < 0) return STATUS_ACCESS_DENIED;
-    const NTSTATUS r = g_create(h, a, go ? &w.o : o, s, z, f, sh, how, opt, ea, en);
+    // With the lock on, a write that was let through is checked by its handle after the open. Delete-on-close is put on only after that check, so a
+    // handle that raced into the story is closed without taking the story's file with it.
+    const bool check = !own && (makes || (a & kWrites)) && (go > 0 || g_way.load() >= 0);
+    const ULONG use = check && del ? (opt & ~FILE_DELETE_ON_CLOSE) : opt;
+    const NTSTATUS r = g_create(h, a, go ? &w.o : o, s, z, f, sh, how, use, ea, en);
+    if (r >= 0 && check && h && *h) {
+        const bool created = s && s->Information == FILE_CREATED;
+        if (!settledWrite(h, created)) return STATUS_ACCESS_DENIED;
+        if (use != opt) {
+            const Ours o;
+            if (!markDelete(*h)) {
+                CloseHandle(*h);
+                *h = nullptr;
+                return STATUS_ACCESS_DENIED;
+            }
+        }
+    }
     if (go && r >= 0) noteRead(w);
     return r;
 }
 NTSTATUS NTAPI onOpen(PHANDLE h, ACCESS_MASK a, POBJECT_ATTRIBUTES o, PIO_STATUS_BLOCK s, ULONG sh, ULONG opt) {
+    const bool own = ours();
     Way w;
-    const int go = where(o, a, (opt & FILE_DELETE_ON_CLOSE) != 0, &w, (opt & FILE_DELETE_ON_CLOSE) != 0);
+    const bool del = (opt & FILE_DELETE_ON_CLOSE) != 0;
+    const int go = where(o, a, del, &w, del);
     if (go < 0) return STATUS_ACCESS_DENIED;
-    const NTSTATUS r = g_open(h, a, go ? &w.o : o, s, sh, opt);
+    const bool check = !own && (del || (a & kWrites)) && (go > 0 || g_way.load() >= 0);
+    const ULONG use = check && del ? (opt & ~FILE_DELETE_ON_CLOSE) : opt;
+    const NTSTATUS r = g_open(h, a, go ? &w.o : o, s, sh, use);
+    if (r >= 0 && check && h && *h) {
+        if (!settledWrite(h, false)) return STATUS_ACCESS_DENIED;
+        if (use != opt) {
+            const Ours o;
+            if (!markDelete(*h)) {
+                CloseHandle(*h);
+                *h = nullptr;
+                return STATUS_ACCESS_DENIED;
+            }
+        }
+    }
     if (go && r >= 0) noteRead(w);
     return r;
 }
 NTSTATUS NTAPI onAttr(POBJECT_ATTRIBUTES o, PVOID out) {
     Way w;
-    return g_attr(where(o, 0, false, &w) > 0 ? &w.o : o, out);
+    const int go = where(o, 0, false, &w);
+    if (go < 0) return STATUS_ACCESS_DENIED;
+    return g_attr(go > 0 ? &w.o : o, out);
 }
 NTSTATUS NTAPI onFull(POBJECT_ATTRIBUTES o, PVOID out) {
     Way w;
-    return g_full(where(o, 0, false, &w) > 0 ? &w.o : o, out);
+    const int go = where(o, 0, false, &w);
+    if (go < 0) return STATUS_ACCESS_DENIED;
+    return g_full(go > 0 ? &w.o : o, out);
 }
 // Renames and hard links carry the new name with them.
 struct NewName { ULONG flags; HANDLE root; ULONG bytes; WCHAR name[1]; };
+wstring ntFull(const wstring& p) {
+    if (!p.compare(0, 4, L"\\\\?\\")) return L"\\??\\" + p.substr(4);
+    if (p.size() >= 2 && p[0] == L'\\' && p[1] == L'\\') return L"\\??\\UNC\\" + p.substr(2);
+    return L"\\??\\" + p;
+}
+// A rename rewritten into the copy can still have gone through a folder link swapped in after the check. If the handle says it landed in the story (or nowhere certain),
+// try to put it back where it came from and refuse the call.
+NTSTATUS checkRename(HANDLE h, PIO_STATUS_BLOCK s, int kind, NTSTATUS done, const wstring& full, int way) {
+    if (done < 0 || way < 0 || (kind != 10 && kind != 56 && kind != 65 && kind != 66) || full.empty()) return done;
+    const Where now = leads(h);
+    if (now != STORY && now != UNSURE) return done;
+    const wstring back = ntFull(full);
+    if (back.size() * 2 + 2 <= 0xFFFF) {
+        const Ours o;
+        std::vector<char> b(offsetof(NewName, name) + back.size() * 2 + 2);
+        auto* out = reinterpret_cast<NewName*>(b.data());
+        out->flags = 0;
+        out->root = nullptr;
+        out->bytes = ULONG(back.size() * 2);
+        memcpy(out->name, back.data(), out->bytes);
+        IO_STATUS_BLOCK tmp{};
+        g_set(h, s ? s : &tmp, b.data(), ULONG(b.size()), kind);
+    }
+    return refuse(), STATUS_ACCESS_DENIED;
+}
 NTSTATUS NTAPI onSet(HANDLE h, PIO_STATUS_BLOCK s, PVOID d, ULONG n, int kind) {
-    const bool names = kind == 10 || kind == 11 || kind == 65 || kind == 72;  // FileRename/LinkInformation, and Ex
+    const bool names = kind == 10 || kind == 11 || kind == 56 || kind == 57 || kind == 65 || kind == 66 || kind == 72 || kind == 73;  // FileRename/LinkInformation, Ex and BypassAccessCheck
+    const bool links = kind == 11 || kind == 57 || kind == 72 || kind == 73;
     const bool drops = kind == 13 || kind == 64, cuts = kind == 19 || kind == 20 || kind == 39;
-    if ((!names && !drops && !cuts) || ours()) return g_set(h, s, d, n, kind);
+    const bool meta = kind == 4 || kind == 15 || kind == 16 || kind == 29 || kind == 40 || kind == 67 || kind == 71 || kind == 74 || kind == 75;  // writable attributes/EAs/mode/object id/short name/case/storage
+    if ((!names && !drops && !cuts && !meta) || ours()) return g_set(h, s, d, n, kind);
     Pass pass;
+    pass.enter();  // in the gate before the lock is looked at: a switch waits for a rename/delete already begun
+    const int way = g_way.load();
     wstring full;
     Where is = NOT;
-    if (g_way >= 0 || (g_watch && !cuts)) is = leads(h, nullptr, 0, &full);
+    if (way >= 0 || (g_watch && ((!meta && !cuts) || g_after))) is = leads(h, nullptr, 0, &full);
     if (is != NOT) {
-        pass.enter();
-        if (is != COPY && g_way >= 0) return refuse(), STATUS_ACCESS_DENIED;  // only an old handle can still mean a file of the story
+        if (is != COPY && way >= 0) return refuse(), STATUS_ACCESS_DENIED;  // only an old handle can still mean a file of the story
+        if (way < 0 && g_after && is == UNSURE) return refuse(), STATUS_ACCESS_DENIED;  // an unplaced handle could be the story's last save
         count();
-        if (is == STORY && !cuts && kind != 11 && kind != 72 && lastOne(full.c_str(), full.size())) return refuse(), STATUS_ACCESS_DENIED;
+        if (is == STORY && !cuts && !meta && !links && lastOne(full.c_str(), full.size())) return refuse(), STATUS_ACCESS_DENIED;
     }
     if (!names || !d || n < offsetof(NewName, name)) return g_set(h, s, d, n, kind);
     const auto* in = static_cast<const NewName*>(d);
-    size_t rest;
     if (in->bytes > n - offsetof(NewName, name)) return g_set(h, s, d, n, kind);
-    if (in->root) {
-        const Where to = g_watch ? leads(in->root, in->name, in->bytes / 2) : NOT;
-        if (to == STORY || to == UNSURE) {
-            pass.enter();
-            if (g_way >= 0) return refuse(), STATUS_ACCESS_DENIED;
+    const size_t nlen = in->bytes / 2;
+    // As in where(): with a RootDirectory every name not starting with '\' is relative to that handle.
+    if (in->root && !(nlen && in->name[0] == L'\\')) {
+        if (!g_watch) return g_set(h, s, d, n, kind);
+        const Where to = leads(in->root, in->name, nlen);
+        Where rootIs = NOT;
+        if (to == COPY || to == NOT) {
+            wstring rf;
+            rootIs = leads(in->root, nullptr, 0, &rf);
+        }
+        const bool badRoot = (to == COPY && rootIs != COPY) || (to == NOT && rootIs != NOT);
+        if (to == STORY || to == UNSURE || badRoot) {
+            if (way >= 0) return refuse(), STATUS_ACCESS_DENIED;
+            if (badRoot || ((is == COPY || is == UNSURE) && g_after)) return refuse(), STATUS_ACCESS_DENIED;  // nothing of the sandbox (or an unplaced handle) moves into the story
             count();
         }
+        const NTSTATUS done = g_set(h, s, d, n, kind);
+        return checkRename(h, s, kind, done, full, way);
+    }
+    wstring body;
+    const DWORD lastError = GetLastError();
+    const bool good = canonical(in->name, nlen, &body);
+    SetLastError(lastError);
+    size_t rest = 0;
+    const wchar_t* r = nullptr;
+    if (!good) {
+        if (way >= 0) return refuse(), STATUS_ACCESS_DENIED;
         return g_set(h, s, d, n, kind);
     }
-    const wchar_t* r = below(in->name, in->bytes / 2, &rest);
+    wstring cmp = body;
+    if (cmp.compare(0, 4, L"\\\\?\\") == 0) cmp.erase(0, 4);
+    r = belowBody(cmp, &rest);
+    if (!r && !savesAnywhere(cmp.c_str(), cmp.size())) {
+        if ((way >= 0 || ((is == COPY || is == UNSURE) && g_after)) && leadsToStory(body)) return refuse(), STATUS_ACCESS_DENIED;
+        const NTSTATUS done = g_set(h, s, d, n, kind);
+        return checkRename(h, s, kind, done, full, way);
+    }
     if (!r) {
-        if (!savesAnywhere(in->name, in->bytes / 2)) return g_set(h, s, d, n, kind);
-        pass.enter();
-        return g_way >= 0 ? (refuse(), STATUS_ACCESS_DENIED) : g_set(h, s, d, n, kind);
+        return way >= 0 || ((is == COPY || is == UNSURE) && g_after) ? (refuse(), STATUS_ACCESS_DENIED) : g_set(h, s, d, n, kind);
     }
     ++g_seen;
-    pass.enter();
     count();
-    const int way = g_way.load();
     if (way < 0) {
-        if (is == COPY && g_after) return refuse(), STATUS_ACCESS_DENIED;  // nothing of the sandbox moves into the story
+        if ((is == COPY || is == UNSURE) && g_after) return refuse(), STATUS_ACCESS_DENIED;  // nothing of the sandbox moves into the story
         NTSTATUS done = g_set(h, s, d, n, kind);
         // A folder can't be renamed while somebody reads a file in it, and while the saves are copied that is us: the game's save must not fail for it
         for (int i = 0; done == STATUS_ACCESS_DENIED && g_state == SANDBOX_LOCKING && i < 100; ++i) {
@@ -477,15 +935,47 @@ NTSTATUS NTAPI onSet(HANDLE h, PIO_STATUS_BLOCK s, PVOID d, ULONG n, int kind) {
         }
         return done;
     }
-    ++g_turned;
     const wstring to = turned(way, r, rest);
+    if (!insideCopy(way, to)) return refuse(), STATUS_ACCESS_DENIED;
+    ++g_turned;
     std::vector<char> b(offsetof(NewName, name) + to.size() * 2 + 2);
     auto* out = reinterpret_cast<NewName*>(b.data());
     out->flags = in->flags;
     out->root = nullptr;
     out->bytes = ULONG(to.size() * 2);
     memcpy(out->name, to.data(), out->bytes);
-    return g_set(h, s, out, ULONG(b.size()), kind);
+    const NTSTATUS done = g_set(h, s, out, ULONG(b.size()), kind);
+    return checkRename(h, s, kind, done, full, way);
+}
+// A file on another volume (or not a disk file at all) can't be one of the story's saves: skip the path lookup for most writes.
+bool offStoryVolume(HANDLE h) {
+    if (GetFileType(h) != FILE_TYPE_DISK) return true;
+    const DWORD want = g_storySerial.load(std::memory_order_relaxed);
+    if (!want) return false;
+    BY_HANDLE_FILE_INFORMATION i;
+    if (!GetFileInformationByHandle(h, &i)) return false;
+    return i.dwVolumeSerialNumber != want;
+}
+// A handle opened before the lock can still write into the story's saves: NtWriteFile/Gather go through here too.
+NTSTATUS NTAPI onWrite(HANDLE h, HANDLE ev, ApcFn apc, PVOID ctx, PIO_STATUS_BLOCK iosb, PVOID buf, ULONG len, PLARGE_INTEGER off, PULONG key) {
+    if (ours()) return g_write(h, ev, apc, ctx, iosb, buf, len, off, key);
+    Pass pass;  // in the gate before the lock is looked at: a switch waits for a write already begun, and it sees the lock it has got
+    pass.enter();
+    if (g_way >= 0 && !offStoryVolume(h)) {
+        const Where is = leads(h);
+        if (is != NOT && is != COPY) return refuse(), STATUS_ACCESS_DENIED;
+    }
+    return g_write(h, ev, apc, ctx, iosb, buf, len, off, key);
+}
+NTSTATUS NTAPI onGather(HANDLE h, HANDLE ev, ApcFn apc, PVOID ctx, PIO_STATUS_BLOCK iosb, PVOID buf, ULONG len, PLARGE_INTEGER off, PULONG key) {
+    if (ours()) return g_gather(h, ev, apc, ctx, iosb, buf, len, off, key);
+    Pass pass;
+    pass.enter();
+    if (g_way >= 0 && !offStoryVolume(h)) {
+        const Where is = leads(h);
+        if (is != NOT && is != COPY) return refuse(), STATUS_ACCESS_DENIED;
+    }
+    return g_gather(h, ev, apc, ctx, iosb, buf, len, off, key);
 }
 
 int swapCall(HMODULE m, const void* real, void* ours) {
@@ -508,25 +998,52 @@ int swapCall(HMODULE m, const void* real, void* ours) {
 
 // ---- Our own file work (always with Ours) --------------------------------------------------------------------------------
 bool isDir(const wstring& p) {
-    const DWORD a = GetFileAttributesW(p.c_str());
+    const DWORD a = GetFileAttributesW(longPath(p).c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
 // Where a path really leads, links and short names followed; the part that isn't there yet stays as it is. "": it can't be told.
+wstring longPath(const wstring& p) {  // an openable form that is not limited to MAX_PATH
+    if (p.size() >= 4 && (!p.compare(0, 4, L"\\\\?\\") || !p.compare(0, 4, L"\\\\.\\"))) return p;
+    if (p.size() >= 4 && !p.compare(0, 4, L"\\??\\")) return L"\\\\?\\" + p.substr(4);
+    if (p.size() >= 2 && p[0] == L'\\' && p[1] == L'\\') return L"\\\\?\\UNC\\" + p.substr(2);
+    if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') return L"\\\\?\\" + p;
+    return p;
+}
 wstring finalOf(const wstring& p) {
+    if (p.empty()) return L"";
     wstring at = p, rest;
     for (;;) {
-        const HANDLE h = CreateFileW(at.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        const wstring w = longPath(at);
+        const HANDLE h = CreateFileW(w.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         if (h != INVALID_HANDLE_VALUE) {
-            wchar_t b[1200];
-            const DWORD n = GetFinalPathNameByHandleW(h, b, 1200, FILE_NAME_NORMALIZED);
+            wstring got;
+            DWORD cap = 512;
+            for (;;) {
+                std::vector<wchar_t> b(cap);
+                const DWORD n = GetFinalPathNameByHandleW(h, b.data(), cap, FILE_NAME_NORMALIZED);
+                if (!n) break;
+                if (n < cap) { got.assign(b.data(), n); break; }
+                if (n > 0x8000) break;
+                cap = n + 1;
+            }
             CloseHandle(h);
-            return n && n < 1200 ? wstring(b, n) + rest : L"";
+            if (got.empty()) return L"";
+            if (!rest.empty() && got.back() == L'\\' && rest[0] == L'\\') rest.erase(0, 1);
+            return got + rest;
         }
         const DWORD e = GetLastError();
-        const size_t k = at.find_last_of(L'\\');
-        if ((e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) || GetFileAttributesW(at.c_str()) != INVALID_FILE_ATTRIBUTES || k == wstring::npos || k < 3) return L"";  // there, but it leads nowhere: a broken link
-        rest = at.substr(k) + rest;
-        at.resize(k);
+        if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) return L"";
+        if (GetFileAttributesW(w.c_str()) != INVALID_FILE_ATTRIBUTES) return L"";  // there, but it leads nowhere: a broken link
+        const size_t cut = at.find_last_of(L'\\');
+        if (cut == wstring::npos) return L"";
+        size_t parentLen = cut;
+        if (cut >= 2 && at[cut - 1] == L':') {  // a drive root already ends with '\': "C:\name" -> "C:\" + "\name"
+            if (cut + 1 >= at.size()) return L"";
+            parentLen = cut + 1;
+        }
+        if (parentLen < 2 || (parentLen == 2 && at[0] == L'\\' && at[1] == L'\\')) return L"";
+        rest = at.substr(cut) + rest;
+        at.resize(parentLen);
     }
 }
 // Is a folder of ours a real one of its own, nowhere near the story's? Asked before anything is made or wiped there.
@@ -538,7 +1055,7 @@ const char* near_(const wstring& p) {  // null: it is; else what is wrong
     return under(a.c_str(), a.size(), s, &rest) || under(s.c_str(), s.size(), a, &rest) ? kLink : nullptr;
 }
 bool isLink(const wstring& p) {
-    const DWORD a = GetFileAttributesW(p.c_str());
+    const DWORD a = GetFileAttributesW(longPath(p).c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
 }
 const char* roomNear() {
@@ -550,7 +1067,7 @@ bool roomApart() { return !roomNear(); }
 // Every file below `root` as \folder\file; false if something can't be listed.
 bool listAll(const wstring& root, const wstring& at, std::vector<wstring>* files, std::vector<wstring>* dirs) {
     WIN32_FIND_DATAW f;
-    const HANDLE h = FindFirstFileW((root + at + L"\\*").c_str(), &f);
+    const HANDLE h = FindFirstFileW(longPath(root + at + L"\\*").c_str(), &f);
     if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
     bool good = true;
     do {
@@ -576,13 +1093,14 @@ bool taleOf(const wstring& root, Tale* t) {
     return true;
 }
 bool makeDirs(const wstring& p) {
+    if (isLink(p)) return false;
     if (isDir(p)) return true;
     const size_t k = p.find_last_of(L'\\');
     if (k == wstring::npos || k < 3 || !makeDirs(p.substr(0, k))) return false;
-    return CreateDirectoryW(p.c_str(), nullptr) || isDir(p);
+    return CreateDirectoryW(longPath(p).c_str(), nullptr) || isDir(p);
 }
 bool spill(const wstring& f, const std::vector<char>& d) {
-    const HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    const HANDLE h = CreateFileW(longPath(f).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     DWORD put = 0;
     const bool good = (d.empty() || WriteFile(h, d.data(), DWORD(d.size()), &put, nullptr)) && put == d.size() && FlushFileBuffers(h);
@@ -590,23 +1108,25 @@ bool spill(const wstring& f, const std::vector<char>& d) {
     return good;
 }
 void flush(const wstring& f) {  // on the disk, not only on its way there. As well as it goes: what is in the file is compared anyway
-    const DWORD a = GetFileAttributesW(f.c_str());
-    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(f.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+    const wstring w = longPath(f);
+    const DWORD a = GetFileAttributesW(w.c_str());
+    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(w.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
     HANDLE h = INVALID_HANDLE_VALUE;
     for (int i = 0; i < 5 && h == INVALID_HANDLE_VALUE; ++i) {
         if (i) Sleep(50);  // a virus scanner has it
-        h = CreateFileW(f.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        h = CreateFileW(w.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     }
     if (h != INVALID_HANDLE_VALUE) FlushFileBuffers(h), CloseHandle(h);
-    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(f.c_str(), a);
+    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(w.c_str(), a);
 }
 // A real copy with the files' times kept (the game's list shows them), read back and compared. `keep`: the one in Documents, which has to outlive a power cut
 bool copyAll(const wstring& from, const wstring& to, Tale* t, bool keep = false) {
+    if (isLink(to)) return false;
     std::vector<wstring> files, dirs;
     if (!listAll(from, L"", &files, &dirs) || !makeDirs(to)) return false;
     for (const wstring& d : dirs) if (!makeDirs(to + d)) return false;
     for (const wstring& f : files) {
-        if (!CopyFileW((from + f).c_str(), (to + f).c_str(), TRUE)) return false;
+        if (!CopyFileW(longPath(from + f).c_str(), longPath(to + f).c_str(), TRUE)) return false;
         if (keep) flush(to + f);
     }
     Tale a, b;
@@ -614,15 +1134,57 @@ bool copyAll(const wstring& from, const wstring& to, Tale* t, bool keep = false)
     if (t) *t = a;
     return true;
 }
+// A file or folder is removed through its own handle, after that handle says it is really below the sandbox copy. A link swapped in between
+// the check and the delete therefore lands on the story and is refused instead of being followed.
+bool clearReadonly(HANDLE h) {
+    FILE_BASIC_INFO bi{};
+    if (!GetFileInformationByHandleEx(h, FileBasicInfo, &bi, sizeof bi)) return false;
+    if (!(bi.FileAttributes & FILE_ATTRIBUTE_READONLY)) return true;
+    FILE_BASIC_INFO set{};
+    set.FileAttributes = bi.FileAttributes & ~FILE_ATTRIBUTE_READONLY;
+    if (!set.FileAttributes) set.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    return SetFileInformationByHandle(h, FileBasicInfo, &set, sizeof set) != FALSE;
+}
+bool removeEntry(const wstring& path) {
+    const DWORD e = GetLastError();
+    const Ours o;
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const DWORD flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    const DWORD access = DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES;
+    HANDLE h = CreateFileW(longPath(path).c_str(), access, share, nullptr, OPEN_EXISTING, flags, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {  // a read-only file may refuse DELETE at open: clear it through a handle first
+        HANDLE w = CreateFileW(longPath(path).c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, share, nullptr, OPEN_EXISTING, flags, nullptr);
+        if (w != INVALID_HANDLE_VALUE) {
+            if (leads(w) == COPY) {
+                clearReadonly(w);
+                CloseHandle(w);
+                h = CreateFileW(longPath(path).c_str(), access, share, nullptr, OPEN_EXISTING, flags, nullptr);
+            } else {
+                CloseHandle(w);
+            }
+        }
+    }
+    bool ok = false;
+    if (h != INVALID_HANDLE_VALUE) {
+        if (leads(h) == COPY) {
+            clearReadonly(h);
+            FILE_DISPOSITION_INFO d{TRUE};
+            ok = SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof d) != FALSE;
+        }
+        CloseHandle(h);
+    }
+    SetLastError(e);
+    return ok;
+}
 // Only ever used on folders this file made, below ...\larp\sandbox.
 void wipe(const wstring& p) {
     if (g_room.empty() || p.compare(0, g_room.size(), g_room) || p.size() <= g_room.size() + 1) return;
     std::vector<wstring> files, dirs;
     if (!isDir(p) || !roomApart()) return;
     listAll(p, L"", &files, &dirs);
-    for (const wstring& f : files) { SetFileAttributesW((p + f).c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW((p + f).c_str()); }
-    for (auto d = dirs.rbegin(); d != dirs.rend(); ++d) RemoveDirectoryW((p + *d).c_str());
-    RemoveDirectoryW(p.c_str());
+    for (const wstring& f : files) removeEntry(p + f);
+    for (auto d = dirs.rbegin(); d != dirs.rend(); ++d) removeEntry(p + *d);
+    removeEntry(p);
 }
 bool halfMade(const wstring& root) {  // a save being written right now
     std::vector<wstring> files, dirs;
@@ -640,7 +1202,7 @@ wstring newest(const Tale& t, const wchar_t* name) {
     wstring best;
     unsigned long top = 0;
     for (const auto& f : t) {
-        const size_t at = f.first.find(wstring(L"\\") + name + L"~"), v = f.first.find(L"\\v", at == wstring::npos ? 0 : at);
+        const size_t at = f.first.find(wstring(L"\\") + name + L"~"), v = findVersion(f.first, at == wstring::npos ? 0 : at);
         if (at == wstring::npos || v == wstring::npos) continue;
         const size_t end = f.first.find(L'\\', v + 1);
         wchar_t* stop = nullptr;
@@ -669,8 +1231,8 @@ int bottomSlot(const wstring& root, const Tale& t) {
     putText(&m, "SARC0014");
     putText(&m, "Save Game Data");
     putText(&m, "Save Game Header");
-    const bool good = makeDirs(d) && CopyFileW((root + a + L"\\0").c_str(), (d + L"\\0").c_str(), TRUE) &&
-                      CopyFileW((root + a + L"\\1").c_str(), (d + L"\\1").c_str(), TRUE) && spill(d + L"\\manifest", m);
+    const bool good = makeDirs(d) && CopyFileW(longPath(root + a + L"\\0").c_str(), longPath(d + L"\\0").c_str(), TRUE) &&
+                      CopyFileW(longPath(root + a + L"\\1").c_str(), longPath(d + L"\\1").c_str(), TRUE) && spill(d + L"\\manifest", m);
     if (!good) wipe(d.substr(0, d.size() - 3));
     return good ? 1 : -1;
 }
@@ -691,7 +1253,7 @@ ULONGLONG bytesOf(const wstring& root) {
     listAll(root, L"", &files, &dirs);
     ULONGLONG n = 0;
     WIN32_FILE_ATTRIBUTE_DATA a;
-    for (const wstring& f : files) if (GetFileAttributesExW((root + f).c_str(), GetFileExInfoStandard, &a)) n += (ULONGLONG(a.nFileSizeHigh) << 32) + a.nFileSizeLow;
+    for (const wstring& f : files) if (GetFileAttributesExW(longPath(root + f).c_str(), GetFileExInfoStandard, &a)) n += (ULONGLONG(a.nFileSizeHigh) << 32) + a.nFileSizeLow;
     return n;
 }
 // The way the game does it, through the swapped calls. First only looking: a file we put in the copy has to be there under the story's name, or nothing is
@@ -723,22 +1285,24 @@ bool probeBy(int way, const wstring& as) {
 bool probe(int way) {  // and by the name the folder really has, if that is another
     const Real* real = g_real;
     if (!probeBy(way, g_story)) return false;
-    if (!real || real->story.empty() || !CompareStringOrdinal(real->story.c_str(), -1, g_story.c_str(), -1, TRUE) || CompareStringOrdinal(real->story.c_str(), -1, g_story.c_str(), -1, TRUE) == CSTR_EQUAL) return true;
+    if (!real || real->story.empty() || CompareStringOrdinal(real->story.c_str(), -1, g_story.c_str(), -1, TRUE) == CSTR_EQUAL) return true;
     return probeBy(way, L"\\\\?\\" + real->story);
 }
 // A fresh copy of the story beside the one in use, and over to it. Returns its number, or -1.
 int freshCopy(Tale* t) {
     const int way = g_way == 0 ? 1 : 0;
     wipe(g_to[way]);
-    if (isDir(g_to[way]) || !roomApart() || !copyAll(g_story, g_to[way], t)) return -1;
+    if (isDir(g_to[way]) || !roomApart() || !copyAll(g_story, g_to[way], t) || !roomApart()) return -1;
     g_bottom = bottomSlot(g_to[way], *t);
     return way;
 }
+void updateStorySerial();
 // Where the two folders really are. For every thread at once, and the old answer stays readable.
 void findReal() {
     const auto name = [](const wstring& p) { const wchar_t* s = p.c_str(); size_t n = p.size(); bare(&s, &n); return wstring(s, n); };
     const Real is{name(finalOf(g_story)), name(finalOf(g_room))}, *was = g_real;
     if (!was || was->story != is.story || was->room != is.room) g_real = new Real(is);
+    updateStorySerial();
 }
 // larp\sandbox belongs to one game at a time. The mark goes by itself when that game ends, however it ends.
 bool roomMine() {
@@ -755,7 +1319,7 @@ bool roomMine() {
 
 bool lockNow() {
     const Ours o;
-    if (g_hooks < 3) return say("not all of Windows' file calls could be watched: sandbox stays off"), false;
+    if (g_hooks < 3 || g_writeHooks < 1 || g_gatherHooks < 1) return say("not all of Windows' file calls could be watched: sandbox stays off"), false;
     if (g_game != GAME_HERE) {
         AcquireSRWLockShared(&g_lock);
         wstring other = g_else;
@@ -826,6 +1390,7 @@ bool lockNow() {
 // `ask`: the player asked just now. If not, what was read stays noted: the save after a load comes before the load is reported.
 bool renew(const char* why, bool ask) {
     const Ours o;
+    updateStorySerial();
     const int was = g_way;
     if (was < 0) return false;
     for (int go = 0;; ++go) {
@@ -839,7 +1404,10 @@ bool renew(const char* why, bool ask) {
         const int way = freshCopy(&t);
         if (way < 0) return say("the story's saves couldn't be copied: the lock stays on. Closing the game always leads back to the story"), false;
         const Hold h;
-        if ((!h.good || g_writes != writes) && go < (still ? 4 : 1)) continue;  // a save began meanwhile: it would be half in one copy and half in the other
+        if (!h.good || g_writes != writes) {  // a save began meanwhile: it would be half in one copy and half in the other
+            if (go < (still ? 4 : 1)) continue;
+            return say("the saves changed while the copy was made: the lock stays on for now and your story stays as it is"), false;
+        }
         AcquireSRWLockExclusive(&g_lock);
         const bool same = t == g_tale;
         g_tale = t;
@@ -862,6 +1430,7 @@ bool clean() { return g_writes == g_madeAt && GetTickCount64() - g_wrote >= 1000
 // that waits at the gate goes whole into the story. If the moment doesn't come, the lock stays on.
 bool openNow() {
     const Ours o;
+    updateStorySerial();
     bool same = true, open = false;
     for (const ULONGLONG end = GetTickCount64() + 60000; !open && GetTickCount64() < end;) {
         if (g_hold != 2 && !clean()) {
@@ -890,6 +1459,7 @@ bool openNow() {
                 }
             }
         }
+        if (open) g_hold = 0;  // a save that waited while the lock opened goes straight to the story from here
         if (!good && !renew("not the same as the story", false)) return false;
     }
     if (!open) return say("the game keeps saving, so the lock stays on and your story stays as it is. Press the key once more, or close the game: that leads back too"), false;
@@ -938,16 +1508,19 @@ DWORD WINAPI guard(void*) {
                 g_busy = false;
             }
         }
-        if ((st == SANDBOX_ON || st == SANDBOX_WAITING) && now >= look && !g_changed) {
+        if ((st == SANDBOX_ON || st == SANDBOX_WAITING) && now >= look) {
             look = now + 10000;
             const Ours o;
-            Tale t;
-            AcquireSRWLockShared(&g_lock);
-            const Tale told = g_tale;
-            ReleaseSRWLockShared(&g_lock);
-            if (taleOf(g_story, &t) && t != told && g_state == st && !g_busy) {
-                g_changed = true;
-                say("WARNING: the story's folder changed while the lock is on (another program?). The saves from before are in Documents");
+            updateStorySerial();  // even after g_changed: a remounted volume must not make offStoryVolume() skip old handles
+            if (!g_changed) {
+                Tale t;
+                AcquireSRWLockShared(&g_lock);
+                const Tale told = g_tale;
+                ReleaseSRWLockShared(&g_lock);
+                if (taleOf(g_story, &t) && t != told && g_state == st && !g_busy) {
+                    g_changed = true;
+                    say("WARNING: the story's folder changed while the lock is on (another program?). The saves from before are in Documents");
+                }
             }
         }
     }
@@ -980,6 +1553,44 @@ wstring dataDir(const wstring& local) {
     return local + L"\\larp\\data";
 }
 
+DWORD volumeSerialOf(const wstring& p) {
+    wchar_t root[600];
+    size_t k = 0;
+    if (p.size() >= 3 && p[1] == L':' && p[2] == L'\\') {
+        root[0] = p[0], root[1] = L':', root[2] = L'\\', k = 3;
+    } else if (p.size() >= 2 && p[0] == L'\\' && p[1] == L'\\') {
+        const size_t a = p.find(L'\\', 2);
+        const size_t b = a == wstring::npos ? a : p.find(L'\\', a + 1);
+        if (a == wstring::npos || b == wstring::npos || b + 1 >= 600) return 0;
+        wmemcpy(root, p.c_str(), b + 1);
+        k = b + 1;
+    } else {
+        return 0;
+    }
+    root[k] = 0;
+    DWORD serial = 0;
+    return GetVolumeInformationW(root, nullptr, 0, &serial, nullptr, nullptr, nullptr, 0) ? serial : 0;
+}
+// The volume serial of the story's folder as Windows sees it through its handle, so a junction or short name to another volume still matches.
+void updateStorySerial() {
+    const Ours o;
+    HANDLE h = CreateFileW(longPath(g_story).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const wstring real = finalOf(g_story);
+        if (!real.empty()) h = CreateFileW(longPath(real).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    }
+    DWORD serial = 0;
+    if (h != INVALID_HANDLE_VALUE) {
+        BY_HANDLE_FILE_INFORMATION i;
+        if (GetFileInformationByHandle(h, &i)) serial = i.dwVolumeSerialNumber;
+        CloseHandle(h);
+    }
+    if (!serial) serial = volumeSerialOf(g_story);
+    g_storySerial = serial;
+}
+
 void begin(HMODULE self) {
     g_slot = TlsAlloc();
     wchar_t p[1024];
@@ -994,29 +1605,37 @@ void begin(HMODULE self) {
     if (data.empty()) return say("the folder of the saves couldn't be told: sandbox stays off");
     g_story = data + L"\\7952987A\\saves";
     g_room = wstring(p, n) + L"\\larp\\sandbox";
+    if (g_room.size() + 16 >= 600) return say("the folder of the sandbox copy is too long: sandbox stays off");
     for (int i = 0; i < 2; ++i) swprintf(g_to[i], 600, L"%s\\saves-%d", g_room.c_str(), i + 1);
     if (g_slot != TLS_OUT_OF_INDEXES) findReal();
+    updateStorySerial();
     const HMODULE nt = GetModuleHandleW(L"ntdll.dll");
     g_create = reinterpret_cast<CreateFn>(GetProcAddress(nt, "NtCreateFile"));
     g_open = reinterpret_cast<OpenFn>(GetProcAddress(nt, "NtOpenFile"));
     g_set = reinterpret_cast<SetFn>(GetProcAddress(nt, "NtSetInformationFile"));
     g_attr = reinterpret_cast<AttrFn>(GetProcAddress(nt, "NtQueryAttributesFile"));
     g_full = reinterpret_cast<AttrFn>(GetProcAddress(nt, "NtQueryFullAttributesFile"));
-    if (!g_create || !g_open || !g_set || !g_attr || !g_full) return say("Windows' file calls weren't found: sandbox stays off");
+    g_write = reinterpret_cast<WriteFn>(GetProcAddress(nt, "NtWriteFile"));
+    g_gather = reinterpret_cast<WriteGatherFn>(GetProcAddress(nt, "NtWriteFileGather"));
+    if (!g_create || !g_open || !g_set || !g_attr || !g_full || !g_write || !g_gather) return say("Windows' file calls weren't found: sandbox stays off");
     {
         const Ours o;  // left from a crash: thrown away, the story is what counts. Not if a link is there (wipe looks)
         if (roomMine()) for (auto& t : g_to) wipe(t);
     }
     if (g_slot == TLS_OUT_OF_INDEXES) return say("no room for a mark on the threads: sandbox stays off");
     const HMODULE base = GetModuleHandleW(L"kernelbase.dll");
-    int c = 0;
+    int c = 0, wr = 0, gr = 0;
     for (HMODULE m : {base, GetModuleHandleW(L"kernel32.dll"), GetModuleHandleW(nullptr)}) {
         const int a = swapCall(m, g_create, onCreate), b = swapCall(m, g_open, onOpen), d = swapCall(m, g_set, onSet);
         swapCall(m, g_attr, onAttr);
         swapCall(m, g_full, onFull);
+        wr += swapCall(m, g_write, onWrite);
+        gr += swapCall(m, g_gather, onGather);
         if (m == base) c = (a > 0) + (b > 0) + (d > 0);
     }
     g_hooks = c;
+    g_writeHooks = wr;
+    g_gatherHooks = gr;
     say("ready: watching the save folder (%d of 3)", c);
     CloseHandle(CreateThread(nullptr, 0, guard, nullptr, 0, nullptr));
 }

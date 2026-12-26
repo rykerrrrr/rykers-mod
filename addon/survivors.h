@@ -52,8 +52,8 @@ void clearSquads() {
     g_squads.clear();
     for (const Vehicle& v : std::vector<Vehicle>(g_rides)) dropRide(v);
     g_rides.clear();
-    for (uint64_t k : kFolk) vh::invoke<void>(0xD742B065B5269106ull, k);
-    for (uint64_t k : {kTroops[0], kTroops[1], kTankKey, kTruckKey}) vh::invoke<void>(0xD742B065B5269106ull, k);
+    for (uint64_t k : kFolk) releaseModel(k);
+    for (uint64_t k : {kTroops[0], kTroops[1], kTankKey, kTruckKey}) releaseModel(k);
 }
 void addToLook(const Vector3& c) {  // the dead go for them as well
     for (const Squad& s : g_squads)
@@ -118,8 +118,9 @@ void bringSquad(const Vector3& c, ULONGLONG now) {
 }
 // One of the things ordered above, or a car left behind. Worker fiber.
 void makeOther(const Order& o, uint32_t run) {
+    if (!guardOpen()) return;
     const bool car = o.role != MAN;
-    auto current = [&] { return g_on && run == g_run && (o.role == LEFTCAR || squadOf(o.squad)); };
+    auto current = [&] { return guardOpen() && g_on && run == g_run && (o.role == LEFTCAR || squadOf(o.squad)); };
     Entity e;
     Ped driver;
     const char* why = "the model didn't load";
@@ -135,6 +136,7 @@ void makeOther(const Order& o, uint32_t run) {
         if (ok) ENTITY::SET_ENTITY_VISIBLE(driver, TRUE);
     }
     if (!ok || !current()) {  // it was called off meanwhile
+        if (!guardOpen()) return;
         if (!ok && g_on && run == g_run) logf("outbreak: no %s: %s", o.role == MAN ? "survivor" : o.role == TANK ? "tank" : "car", why);
         removeEntity(driver);
         removeEntity(e, car);

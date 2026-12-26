@@ -109,8 +109,11 @@ inline Bridge* open(uint32_t token) {
     using Get = Bridge* (*)();
     const auto fn = reinterpret_cast<Get>(drawer("VodkaDrawBridgeV1"));
     Bridge* b = fn ? fn() : nullptr;
-    if (!b || get(b->header.magic) != kMagic || b->header.major != kMajor || b->header.item_bytes != sizeof(Item) ||
-        b->header.mesh_bytes != sizeof(MeshEntry) || b->header.slot_count != kSlots || b->header.max_items < kMaxItems)
+    if (!b || get(b->header.magic) != kMagic || b->header.major != kMajor || b->header.minor > kMinor ||
+        b->header.header_bytes != sizeof(Header) || b->header.item_bytes != sizeof(Item) ||
+        b->header.mesh_bytes != sizeof(MeshEntry) || b->header.slot_count != kSlots ||
+        b->header.max_items < kMaxItems || b->header.max_items > (1u << 20) ||
+        b->header.max_meshes < kMaxMeshes || b->header.max_meshes > (1u << 20))
         return nullptr;
     if (!swap(b->header.client_claim, 0, token) && get(b->header.client_claim) != token) return nullptr;
     set(b->header.client_version, (uint32_t(kMajor) << 16) | kMinor);
@@ -144,9 +147,13 @@ inline void publish(Bridge* b, const Item* items, uint32_t count, uint64_t nowMs
     const uint32_t s = last >= kSlots ? 0 : (last + 1) % kSlots;  // never the newest: Vodka may be copying it
     Slot& slot = b->slots[s];
     if (count > kMaxItems) count = kMaxItems;
-    // A global in the game's image. Vodka fills it in once the game is mapped: read it each time.
-    const uint64_t tickAddr = get(b->header.game_tick_addr);
-    const uint32_t tick = tickAddr ? *reinterpret_cast<const volatile uint32_t*>(tickAddr) : 0;
+    // A global in the game's image. Vodka fills it in once the game is mapped: read it each time, only when it is readable.
+    uint64_t tickAddr = get(b->header.game_tick_addr);
+    uint32_t tick = 0;
+    if (tickAddr && !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(tickAddr), &tick, sizeof tick, nullptr)) {
+        tick = 0;
+        tickAddr = 0;
+    }
     const uint32_t seq = get(slot.h.seq) | 1u;
     set(slot.h.seq, seq);
     MemoryBarrier();

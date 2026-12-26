@@ -67,13 +67,20 @@ class Material:
         return "OPAQUE"
 
 
+def include_path(v):
+    inc = str(v or "").replace("\\", "/").strip().lower()
+    if not inc.startswith("materials/") or "\x00" in inc or ":" in inc or any(x in ("", ".", "..") for x in inc.split("/")):
+        return ""
+    return inc
+
+
 def load(fs, vmt_path, log, depth=0):
     data = fs.read(vmt_path)
     if data is None:
         return None
     shader, keys = parse(data.decode("latin-1"))
     if shader == "patch" and depth < 4:
-        inc = keys.get("include", "").replace("\\", "/").lower()
+        inc = include_path(keys.get("include", ""))
         base = load(fs, inc, log, depth + 1) if inc else None
         merged = dict(base.keys) if base else {}
         for blk in ("insert", "replace"):

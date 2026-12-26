@@ -21,8 +21,18 @@ sealed class Change {
     public string Folder, Mods = "", What = "", State = ""; public List<Line> Lines = new List<Line>();
 
     // A note that can't be read just now (OneDrive, a scanner) or is damaged is no reason to stop working: it is left out, and Unread tells
-    static Change Read(string folder, string file = null) {
+    static bool InBackups(Place p, string s) {  // one folder right in our backups (not another place, not a link)
+        if (!Folder_(s)) return false;
+        try {
+            string full = Path.GetFullPath(s).TrimEnd('\\'), root = Path.GetFullPath(p.Backups).TrimEnd('\\');
+            return string.Equals(Path.GetDirectoryName(full), root, StringComparison.OrdinalIgnoreCase) && !Files.PathHasLink(full);
+        } catch (ArgumentException) { return false; } catch (NotSupportedException) { return false; } catch (PathTooLongException) { return false; }
+    }
+    static bool BackupFolder(Place p, string s) { return InBackups(p, s) && Directory.Exists(s); }
+    static Change Read(Place p, string folder, string file = null) {
+        if (folder != "" && !InBackups(p, folder)) return null;
         file = file ?? Path.Combine(folder, "changes.txt"); string[] all = null;
+        try { if (Files.PathHasLink(file)) return null; } catch (ArgumentException) { return null; } catch (NotSupportedException) { return null; } catch (PathTooLongException) { return null; }
         try { if (!File.Exists(file)) return null; all = File.ReadAllLines(file); } catch (IOException) { return null; } catch (UnauthorizedAccessException) { return null; }
         var c = new Change { Folder = folder };
         foreach (string l in all) {
@@ -31,26 +41,29 @@ sealed class Change {
             else if (l.StartsWith("mods=")) c.Mods = l.Substring(5);
             else if (l.StartsWith("what=")) c.What = l.Substring(5);
             else if (l.StartsWith("state=")) c.State = l.Substring(6);
-            else if (l.StartsWith("note=") && Folder_(l.Substring(5))) c.Folder = l.Substring(5);
+            else if (l.StartsWith("note=") && InBackups(p, l.Substring(5))) c.Folder = l.Substring(5);
         }
         return Folder_(c.Mods) && c.State != "" ? c : null;
     }
     public static bool Folder_(string s) { try { return s != "" && Path.IsPathRooted(s) && Path.GetFullPath(s) != ""; } catch (ArgumentException) { return false; } catch (NotSupportedException) { return false; } catch (PathTooLongException) { return false; } }  // could this be the name of a folder at all?
+    public static bool KeepOut(string rel) { return Regex.IsMatch(rel, @"\A(Kerosene\.asi|ViceHook\.dll|Kerosene\\.*)\z", RegexOptions.IgnoreCase); }  // the same as $KeepOut: Kerosene and ViceHook are never put in, changed or taken out
     public static List<string> Unread(Place p) {  // our folders whose note can't be read or is damaged
-        var l = new List<string>(); foreach (string d in Kept(p)) { string f = Path.Combine(d, "changes.txt"); try { using (new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { } if (Read(d) == null) l.Add(d); } catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { } catch (IOException) { l.Add(d); } catch (UnauthorizedAccessException) { l.Add(d); } }
+        var l = new List<string>(); foreach (string d in Kept(p)) { string f = Path.Combine(d, "changes.txt"); try { if (Files.PathHasLink(f)) continue; using (new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) { } if (Read(p, d) == null) l.Add(d); } catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { } catch (IOException) { l.Add(d); } catch (UnauthorizedAccessException) { l.Add(d); } }
         return l;
     }
-    static IEnumerable<string> Kept(Place p) { try { return Directory.Exists(p.Backups) ? Directory.GetDirectories(p.Backups).OrderByDescending(x => Path.GetFileName(x), StringComparer.OrdinalIgnoreCase).ToArray() : new string[0]; } catch (IOException) { return new string[0]; } catch (UnauthorizedAccessException) { return new string[0]; } }
+    static IEnumerable<string> Kept(Place p) { try { return Directory.Exists(p.Backups) && !Files.PathHasLink(p.Backups) ? Directory.GetDirectories(p.Backups).Where(x => !Files.PathHasLink(x)).OrderByDescending(x => Path.GetFileName(x), StringComparer.OrdinalIgnoreCase).ToArray() : new string[0]; } catch (IOException) { return new string[0]; } catch (UnauthorizedAccessException) { return new string[0]; } }
     // The note beside the files. It counts only while the one in Documents says the same or is gone: that one is the last to be written
-    static Change Local(string mods) {
-        Change l = Read("", Path.Combine(mods, Beside)); if (l == null || l.State != "going" || l.Folder == "") return null; l.Mods = Full(mods);
-        Change d = Read(l.Folder); return d != null && d.State != "going" ? null : l;
+    static Change Local(Place p, string mods) {
+        if (Files.PathLink(mods, Beside)) return null;
+        Change l = Read(p, "", Path.Combine(mods, Beside)); if (l == null || l.State != "going" || !BackupFolder(p, l.Folder)) return null; l.Mods = Full(mods);
+        Change d = Read(p, l.Folder); return d != null && d.State != "going" ? null : l;
     }
     void Write() {
         string file = Path.Combine(Folder, "changes.txt"); if (!Directory.Exists(Folder)) return;  // Documents moved meanwhile: there is nothing to keep up to date any more
         Write(file, "");
     }
     void Write(string file, string more) {
+        if (Files.PathHasLink(file) || Files.PathHasLink(file + ".new")) throw new Stop("There is a link in the way of " + Path.GetFileName(file) + ", so I stopped. Nothing was changed. Take that link away and try again.");
         byte[] b = new UTF8Encoding(false).GetBytes(string.Join("\r\n", new[] { "mods=" + Mods, "what=" + What, "state=" + State }.Concat(more == "" ? new string[0] : new[] { more }).Concat(Lines.Select(f => f.Now + "|" + f.Was + "|" + f.Rel))) + "\r\n");
         for (int i = 1; ; ++i) {  // a few times: OneDrive or a virus scanner may be reading the one from a moment ago
             try {
@@ -65,47 +78,56 @@ sealed class Change {
         }
     }
     public static List<Change> All(Place p) {  // everything that was ever done, the newest first
-        return Kept(p).Select(d => Read(d)).Where(c => c != null).ToList();
+        return Kept(p).Select(d => Read(p, d)).Where(c => c != null).ToList();
     }
     public static List<Change> Before(Place p, string mods) { mods = Full(mods); return All(p).Where(c => string.Equals(c.Mods, mods, StringComparison.OrdinalIgnoreCase)).ToList(); }
     public static string Full(string dir) { return Path.GetFullPath(dir).TrimEnd('\\'); }
 
     void Undo() {  // after a mistake halfway, or when the PC went off halfway: exactly as before
+        if (Files.PathHasLink(Folder)) throw new Stop("There is a link in the way of " + Path.GetFileName(Folder) + ", so I stopped. Nothing was changed. Take that link away and try again.");
         foreach (Line f in Lines) {
+            if (KeepOut(f.Rel)) continue;  // Kerosene and ViceHook are never changed, not even by an old note
+            if (Files.PathLink(Mods, f.Rel)) throw new Stop("There is a link in the way of " + f.Rel + ", so I stopped. Nothing was changed. Take that link away and try again.");
             string at = Path.Combine(Mods, f.Rel);
             if (File.Exists(at + Old)) { Files.Remove(at); Files.Move(at + Old, at); }
             else if (f.Was == Files.None && File.Exists(at) && Files.Hash(at) == f.Now) Files.Remove(at);
             Files.TryRemove(at + New);  // does no harm, and Repair tries again
         }
-        State = "nothing changed"; Write(); Files.TryRemove(Path.Combine(Mods, Beside));
+        State = "nothing changed"; Write(); if (!Files.PathLink(Mods, Beside)) Files.TryRemove(Path.Combine(Mods, Beside));
     }
     // The last time didn't get to its end. True: an install or update was undone here, so the version before it is back already
     public static bool Repair(Place p, string mods, Action<string> say) {
-        bool right = false; var all = Before(p, mods); Change here = Local(mods); if (here != null && !all.Any(c => c.State == "going" && c.Folder.Equals(here.Folder, StringComparison.OrdinalIgnoreCase))) all.Insert(0, here);
+        if (Files.PathHasLink(p.Backups)) throw new Stop("There is a link in the way of " + Path.GetFileName(p.Backups) + ", so I stopped. Nothing was changed. Take that link away and try again.");
+        if (Files.PathHasLink(Path.Combine(mods, Beside))) throw new Stop("There is a link in the way of " + Beside + ", so I stopped. Nothing was changed. Take that link away and try again.");
+        bool right = false; var all = Before(p, mods); Change here = Local(p, mods); if (here != null && !all.Any(c => c.State == "going" && c.Folder.Equals(here.Folder, StringComparison.OrdinalIgnoreCase))) all.Insert(0, here);
         foreach (Change c in all) {
             if (c.State != "going") continue;
             if (c.Lines.Any(f => MapMaker.In(f.Rel))) MapMaker.Stop(p, c.Mods);
             p.Log.Add("The last time was cut off halfway. Putting back what was there before."); c.Undo(); say("The last time was cut off halfway. That is put right now."); p.Log.Good("That is put right.", c.Lines.Select(f => "as before " + Path.Combine(c.Mods, f.Rel)));
             if (c.What != PutBack && c.What != Fixing && c.What != Second && c.What != Own) right = true;
         }
-        if (Local(mods) == null) { Files.TryRemove(Path.Combine(mods, Beside)); Files.TryRemove(Path.Combine(mods, Beside + ".new")); }
+        if (Local(p, mods) == null) {
+            if (!Files.PathLink(mods, Beside)) Files.TryRemove(Path.Combine(mods, Beside));
+            if (!Files.PathLink(mods, Beside + ".new")) Files.TryRemove(Path.Combine(mods, Beside + ".new"));
+        }
         foreach (Change c in all) foreach (Line f in c.Lines) {  // only tidying: what can't be deleted now may stay until the next time
+            if (KeepOut(f.Rel) || Files.PathLink(c.Mods, f.Rel)) continue;
             string at = Path.Combine(c.Mods, f.Rel);
             if (File.Exists(at + New)) Files.TryRemove(at + New);
             if (c.State == "in" && File.Exists(at + Old)) Files.TryRemove(at + Old);
         }
         return right;
     }
-    public static bool IsCut(Place p, string mods) { return Before(p, mods).Any(c => c.State == "going") || Local(mods) != null; }
+    public static bool IsCut(Place p, string mods) { return Before(p, mods).Any(c => c.State == "going") || Local(p, mods) != null; }
     // Folders where only our own set-aside files were left behind: harmless, and tidied by the next Install, Fix or Remove
     public static List<string> Untidy(Place p) { return All(p).Where(c => c.State == "in" && Directory.Exists(c.Mods) && (File.Exists(Path.Combine(c.Mods, Beside)) || c.Lines.Any(l => File.Exists(Path.Combine(c.Mods, l.Rel) + Old)))).Select(c => Full(c.Mods)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
     // Every folder where something was cut off, also one that isn't the mods folder now: where a second copy lay, or the runner that was used before
-    public static List<string> Cut(Place p) { return All(p).Where(c => c.State == "going" && Directory.Exists(c.Mods)).Select(c => Full(c.Mods)).Concat(new[] { Full(Path.Combine(p.Release, "mods")), Full(Path.Combine(p.OldBuild, "mods")) }.Where(d => Local(d) != null)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+    public static List<string> Cut(Place p) { return All(p).Where(c => c.State == "going" && Directory.Exists(c.Mods)).Select(c => Full(c.Mods)).Concat(new[] { Full(Path.Combine(p.Release, "mods")), Full(Path.Combine(p.OldBuild, "mods")) }.Where(d => Local(p, d) != null)).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
 
     // What a plan would do, before anything is done: files added, replaced, taken out
     public static int[] Count(IEnumerable<Item> plan, string mods) {
         int[] n = new int[3]; var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Item i in plan) { if (!seen.Add(i.Rel)) continue; string was = Files.HashOrNone(Path.Combine(mods, i.Rel)); if (string.IsNullOrEmpty(i.From)) { if (was != Files.None) ++n[2]; } else if (was == Files.None) ++n[0]; else if (was != i.Hash) ++n[1]; }
+        foreach (Item i in plan) { if (KeepOut(i.Rel) || !seen.Add(i.Rel)) continue; string was = Files.HashOrNone(Path.Combine(mods, i.Rel)); if (string.IsNullOrEmpty(i.From)) { if (was != Files.None) ++n[2]; } else if (was == Files.None) ++n[0]; else if (was != i.Hash) ++n[1]; }
         return n;
     }
     public static string Words(int add, int replace, int remove) { return N(add) + " added, " + replace + " replaced, " + remove + " taken out"; }
@@ -122,10 +144,14 @@ sealed class Change {
     // How many files changed. `last`: looked at just before the files change places, to stop if the game was started meanwhile
     public static int Apply(Place p, IEnumerable<Item> plan, string mods, string what, Action last, Action<double> progress) {
         mods = Full(mods);
+        if (Files.PathHasLink(p.Backups)) throw new Stop("There is a link in the way of " + Path.GetFileName(p.Backups) + ", so I stopped. Nothing was changed. Take that link away and try again.");
+        if (Files.PathLink(mods, Beside) || Files.PathLink(mods, Beside + ".new")) throw new Stop("There is a link in the way of " + Beside + ", so I stopped. Nothing was changed. Take that link away and try again.");
         var c = new Change { Mods = mods, What = what, State = "going" }; var from = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); long bytes = 0, old = 0;
         foreach (Item i in plan) {
             if (!Files.SafeName(i.Rel)) throw new Stop("There is a name in these files that I don't trust, so I stopped. Nothing was changed.");
+            if (KeepOut(i.Rel)) continue;  // Kerosene and ViceHook are never put in, changed or taken out
             if (from.ContainsKey(i.Rel)) continue;
+            if (Files.PathLink(mods, i.Rel)) throw new Stop("There is a link in the way of " + i.Rel + ", so I stopped. Nothing was changed. Take that link away and try again.");
             string at = Path.Combine(mods, i.Rel), was = Files.HashOrNone(at), now = string.IsNullOrEmpty(i.From) ? Files.None : i.Hash;
             if (now == was) continue;
             c.Lines.Add(new Line { Now = now, Was = was, Rel = i.Rel }); from[i.Rel] = i.From;
@@ -169,7 +195,7 @@ sealed class Change {
             foreach (Line f in c.Lines) if (Files.HashOrNone(Path.Combine(mods, f.Rel)) != f.Now) throw new Stop(f.Rel + " isn't what it should be.");
             var then = others == null ? null : Others(mods, c.Lines.Select(f => f.Rel));
             c.State = "in";  // first this, then the old ones beside the new go: cut off in between, nothing is half
-            c.Write(); Files.TryRemove(Path.Combine(mods, Beside));
+            c.Write(); if (!Files.PathLink(mods, Beside)) Files.TryRemove(Path.Combine(mods, Beside));
             p.Log.Good("Done and checked: " + Words(added, replaced, removed) + ". " + (then == null || others.Count == 0 ? "" : Files.Same(others, then) ? "None of your " + others.Count + " other files there was touched." : "Another program changed other files there meanwhile."), c.Lines.Select(did));
         } catch (Exception e) {
             string why = Say.Why(e); p.Log.Bad("That didn't work: " + why, new[] { e.GetType().Name + ": " + e.Message });
@@ -199,8 +225,10 @@ sealed class Change {
         var undo = BackTo(p, mods);
         if (undo == null) throw new Stop("There is no update to undo.");
         var plan = new Dictionary<string, Item>(StringComparer.OrdinalIgnoreCase);
-        foreach (Change c in undo) foreach (Line f in c.Lines)  // from the newest down: for a file in more than one of them the oldest counts
+        foreach (Change c in undo) foreach (Line f in c.Lines) {  // from the newest down: for a file in more than one of them the oldest counts
+            if (KeepOut(f.Rel)) continue;  // Kerosene and ViceHook are never taken out or changed
             plan[f.Rel] = new Item { Rel = f.Rel, Hash = f.Was, From = f.Was == Files.None ? "" : Path.Combine(c.Folder, "files", f.Rel) };
+        }
         foreach (Item i in plan.Values) if (i.From != "" && Files.HashOrNone(i.From) != i.Hash) throw new Stop("The kept " + i.Rel + " was changed or is gone, so I stopped here. Nothing was changed.");
         // Strange program files that Fix or Install took out of the mounter's Python stay out, else no map could be made after going back
         var took = new HashSet<string>(undo.SelectMany(c => c.Lines).Where(f => f.Now == Files.None && Looker.Python(f.Rel)).Select(f => f.Rel), StringComparer.OrdinalIgnoreCase); Item its; string list = Looker.PythonAt + "files.txt";

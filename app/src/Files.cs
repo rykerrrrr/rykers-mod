@@ -42,6 +42,24 @@ static class Files {
     }
     // Every file below a folder. A link to another folder isn't followed: it leads to somebody else's files, or round in circles
     public static IEnumerable<string> All(string dir) { foreach (string f in Directory.GetFiles(dir)) yield return f; foreach (string d in Directory.GetDirectories(dir)) if (!IsLink(d)) foreach (string f in All(d)) yield return f; }
+    // Every folder below one, without going through a link
+    public static IEnumerable<string> Dirs(string dir) { foreach (string d in Directory.GetDirectories(dir)) { if (IsLink(d)) continue; yield return d; foreach (string x in Dirs(d)) yield return x; } }
+    // A link at any part of a full path, from the drive or share down to it
+    public static bool PathHasLink(string path) {
+        string full = Path.GetFullPath(path), root = Path.GetPathRoot(full);
+        if (string.IsNullOrEmpty(root)) return true;
+        if (IsLink(root)) return true;
+        string at = root;
+        foreach (string part in full.Substring(root.Length).Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries)) { at = Path.Combine(at, part); if (IsLink(at)) return true; }
+        return false;
+    }
+    // A link on the way from root to rel: a junction or symbolic link at any part of the path
+    public static bool PathLink(string root, string rel) {
+        if (PathHasLink(root)) return true;
+        string at = Path.GetFullPath(root).TrimEnd('\\');
+        foreach (string part in rel.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries)) { at = Path.Combine(at, part); if (IsLink(at)) return true; }
+        return false;
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 4)] struct Found { public uint Attributes; public long A, B, C; public uint High, Low, Tag, R1; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string Short; }
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr FindFirstFileW(string f, out Found d);
     [DllImport("kernel32")] static extern bool FindClose(IntPtr h);
@@ -95,9 +113,10 @@ static class Files {
         return true;
     }
     public const string Clock = "yyyy-MM-dd HHmmss";
-    public static DateTime Stamped(string dir) {  // when a folder of ours was made, by its name
+    public static DateTime Stamped(string dir) {  // when a folder of ours was made, by its name (same year range as common.ps1)
         string n = Path.GetFileName(dir); DateTime t;
-        return n.Length >= 17 && DateTime.TryParseExact(n.Substring(0, 17), Clock, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t) ? t : DateTime.MinValue;
+        if (n.Length < 17 || !DateTime.TryParseExact(n.Substring(0, 17), Clock, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out t)) return DateTime.MinValue;
+        return t.Year > 1 && t.Year < 9000 ? t : DateTime.MinValue;
     }
     // A new folder's name. The names say in which order things were done, so each is later than all before it, also when the clock was put back (as in autumn)
     public static string Stamp(string parent, string what) {
@@ -123,7 +142,7 @@ static class Trap {
 }
 
 sealed class Saves {
-    public const string Note = "rykers-backup.txt", Half = " (not finished)";  // the note is in every copy that is whole: the same one, line for line, as the pack's own scripts write and look for
+    public const string Note = "rykers-backup.txt", HalfNote = "rykers-backup.half", HalfMark = "rykers-backup=half", Half = " (not finished)", OldHalf = ", not finished";  // the note is in every copy that is whole: the same one, line for line, as the pack's own scripts write and look for
     public const string First = "before Rykers Mod";                            // the copy GO BACK.cmd offers
     readonly Place p; readonly Dictionary<string, string> copied = new Dictionary<string, string>();  // where they are -> where their copy is
     readonly Dictionary<string, string> rels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);  // where they are -> their folder in a copy
@@ -154,6 +173,7 @@ sealed class Saves {
         if (Files.InSaves(p, p.SaveCopies)) throw new Stop("The folder Documents, GTA6 save backups is a link that leads to your saves themselves, so a copy there would be no copy. Nothing was changed. Take that link away and try again.");
         var is_ = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); long bytes = 0;
         foreach (string src in from) { foreach (var f in Files.Tale(src)) { is_[Id(src) + "\\" + f.Key] = f.Value; bytes += new FileInfo(Path.Combine(src, f.Key)).Length; } if (Links(src)) p.Log.Add("There is a link to another folder in your saves. What is behind it isn't copied, and I don't go there."); }
+        CleanHalf();
         string have = always ? null : Whole().FirstOrDefault(d => (why != First || d.EndsWith(" " + First)) && Files.Same(Read(d), is_));
         if (have != null && Files.Same(Without(Files.Tale(have)), is_)) {  // nothing was played since: one more of the same would only fill the disk
             foreach (string src in from) copied[src] = Path.Combine(have, Id(src));
@@ -161,26 +181,48 @@ sealed class Saves {
         }
         string to = Files.Stamp(p.SaveCopies, why), half = to + Half; var list = new List<string>();
         p.Log.Add("Copying your saves first (" + is_.Count + " files). They are only read."); Files.Room(p, half, bytes);
+        Directory.CreateDirectory(half);
+        byte[] mark = new UTF8Encoding(false).GetBytes(HalfMark);
+        using (var s = new FileStream(Path.Combine(half, HalfNote), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { s.Write(mark, 0, mark.Length); s.Flush(true); }
         foreach (string root in from) foreach (string f in Of(is_, root).Keys.Select(k => Id(root) + "\\" + k)) { string src = Path.Combine(root, f.Substring(Id(root).Length + 1)), at = Path.Combine(half, f); Directory.CreateDirectory(Path.GetDirectoryName(at)); Files.Copy(src, at); File.SetLastWriteTimeUtc(at, File.GetLastWriteTimeUtc(src)); list.Add("added " + Path.Combine(to, f)); }
-        if (!Files.Same(is_, Files.Tale(half)) || from.Any(src => !Files.Same(Of(is_, src), Files.Tale(src)))) throw new Stop("The copy of your saves isn't complete, so I stopped here. Nothing was changed. Close the game and try again.");
+        if (!Files.Same(is_, Without(Files.Tale(half))) || from.Any(src => !Files.Same(Of(is_, src), Files.Tale(src)))) throw new Stop("The copy of your saves isn't complete, so I stopped here. Nothing was changed. Close the game and try again.");
         // only now it gets its note and its name: cut off before this, it never looks like a good one
         byte[] note = new UTF8Encoding(false).GetBytes(string.Join("\r\n", new[] { "rykers-backup=1", "why=" + why }.Concat(from.Where(src => !src.Equals(Path.Combine(p.Larp, "data", Id(src)), StringComparison.OrdinalIgnoreCase)).Select(src => "from=" + Id(src) + "|" + src)).Concat(is_.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase).Select(f => f.Value + "|" + f.Key))) + "\r\n");
         Trap.Step(); using (var s = new FileStream(Path.Combine(half, Note), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { s.Write(note, 0, note.Length); s.Flush(true); } list.Add("added " + Path.Combine(to, Note));
         for (int i = 1; ; ++i) { try { Trap.Step(); Directory.Move(half, to); break; } catch (IOException) { if (i >= 10) throw; } catch (UnauthorizedAccessException) { if (i >= 10) throw; } System.Threading.Thread.Sleep(300); }  // a scanner may still be reading it
         foreach (string src in from) copied[src] = Path.Combine(to, Id(src));
-        foreach (string d in Directory.GetDirectories(p.SaveCopies, "*" + Half)) if (d.EndsWith(Half) && Files.Stamped(d) != DateTime.MinValue && !Files.IsLink(d)) Files.TryRemoveFolder(d);  // our own, from a time that was cut off. A whole one is there now
+        Files.TryRemove(Path.Combine(to, HalfNote));  // its mark goes: only a half copy that never got its name keeps it
+        CleanHalf();  // our own marked, from a time that was cut off. A whole one is there now
         p.Log.Good("Checked: all " + is_.Count + " copies are the same as your saves.", list);
         return is_.Count;
     }
     Dictionary<string, string> Of(Dictionary<string, string> all, string src) { string a = Id(src) + "\\"; return all.Where(f => f.Key.StartsWith(a, StringComparison.OrdinalIgnoreCase)).ToDictionary(f => f.Key.Substring(a.Length), f => f.Value, StringComparer.OrdinalIgnoreCase); }
-    static Dictionary<string, string> Without(Dictionary<string, string> t) { t.Remove(Note); return t; }
+    static Dictionary<string, string> Without(Dictionary<string, string> t) { t.Remove(Note); t.Remove(HalfNote); return t; }
+    static bool HalfName(string dir) {  // a half name: stamped, with one of the two exact endings the app and scripts give it
+        if (Files.Stamped(dir) == DateTime.MinValue) return false;
+        string n = Path.GetFileName(dir), stem;
+        if (n.EndsWith(Half, StringComparison.OrdinalIgnoreCase)) stem = n.Substring(0, n.Length - Half.Length);
+        else if (n.EndsWith(OldHalf, StringComparison.OrdinalIgnoreCase)) stem = n.Substring(0, n.Length - OldHalf.Length);
+        else return false;
+        return stem.Length >= 17 && (stem.Length == 17 || stem[17] == ' ');
+    }
+    static bool MarkedHalf(string dir) {  // a half copy we made: its mark inside, a plain file, not a link
+        try {
+            string m = Path.Combine(dir, HalfNote);
+            if (!File.Exists(m) || Files.IsLink(dir) || Files.IsLink(m) || new FileInfo(m).Length > 64) return false;
+            return File.ReadAllText(m).Trim() == HalfMark;
+        } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
+    }
+    void CleanHalf() {  // only our marked half copies; an old one without the mark is left alone
+        try { if (Directory.Exists(p.SaveCopies)) foreach (string d in Directory.GetDirectories(p.SaveCopies)) if (HalfName(d) && MarkedHalf(d)) Files.TryRemoveFolder(d); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
     static Dictionary<string, string> Read(string copy) {  // what a copy's note says is in it
         var t = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try { foreach (string l in File.ReadAllLines(Path.Combine(copy, Note)).Skip(2)) { int i = l.IndexOf('|'); if (i == 64 && !l.StartsWith("from=")) t[l.Substring(65)] = l.Substring(0, 64); } } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return t;
     }
     public List<string> Whole() {  // the copies that got to their end, the newest first
-        try { return Directory.Exists(p.SaveCopies) ? Directory.GetDirectories(p.SaveCopies).Where(d => Files.Stamped(d) != DateTime.MinValue && File.Exists(Path.Combine(d, Note))).OrderByDescending(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase).ToList() : new List<string>(); }
+        try { return Directory.Exists(p.SaveCopies) ? Directory.GetDirectories(p.SaveCopies).Where(d => Files.Stamped(d) != DateTime.MinValue && !HalfName(d) && File.Exists(Path.Combine(d, Note))).OrderByDescending(d => Path.GetFileName(d), StringComparer.OrdinalIgnoreCase).ToList() : new List<string>(); }
         catch (IOException) { return new List<string>(); } catch (UnauthorizedAccessException) { return new List<string>(); }
     }
     public const string Moved = " But look at this: your saves changed while I was at work. The game or another program wrote there, not I. The copy from before is in Documents, GTA6 save backups.";

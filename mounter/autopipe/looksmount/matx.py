@@ -103,7 +103,7 @@ def load(fs, path, depth=0):
         return None
     shader, keys = vmt.parse(data.decode("latin-1"))
     if shader == "patch":
-        inc = keys.get("include", "").replace("\\", "/").lower()
+        inc = vmt.include_path(keys.get("include", ""))
         base = load(fs, inc, depth + 1) if inc and depth < 4 else None
         if base is None:
             return Mat(path, "patch", {})

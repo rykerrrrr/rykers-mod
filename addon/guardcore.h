@@ -7,7 +7,7 @@
 namespace vguard {
 constexpr uint32_t kStamp = 1794606036u, kSize = 0x0B06D000u;  // 1.0.2.1: the exe's PE time stamp and image size
 constexpr int kMinVodka[3] = {0, 6, 3};                        // the oldest Vodka on today's line with its network cut (net.rs)
-constexpr bool kPublic = true;  // the public build: Old LarpCity is refused
+constexpr bool kPublic = RYKERS_PUBLIC != 0;  // the public build: Old LarpCity is refused
 
 inline std::string readSmall(const std::wstring& path) {  // the first 4 KB of a file; empty if it isn't there
     std::string s;

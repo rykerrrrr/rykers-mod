@@ -78,7 +78,11 @@ def run(steps, do, began, ended, look, halt, threads=None, free=free_mb, mb=MB):
                 if busy and free() < mb.get(k, 400) + KEEP_MB:
                     break
                 left.remove(k); busy[k] = min(WIDE.get(k, 1), spare)
-                began(k, list(busy))
+                try:
+                    began(k, list(busy))
+                except BaseException:
+                    busy.pop(k, None)   # no thread was started: don't wait for a result that never comes
+                    raise
                 threading.Thread(target=work, args=(k, busy[k]), daemon=True).start()
             try:
                 end(*said.get(timeout=1.0))
